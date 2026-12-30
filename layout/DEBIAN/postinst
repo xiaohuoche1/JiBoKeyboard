@@ -1,14 +1,22 @@
 #!/bin/sh
-# 季伯键盘安装脚本：只做最轻的两件事——建共享目录、记一行日志，然后立刻退出。
-#
-# 0.3.5 及更早这里会遍历 /var/containers/Bundle/Application/*/*.app/Info.plist
-# 逐个 fork PlistBuddy 取包名生成注入名单。设备上几百个 App 就是几百次进程创建，
-# 真机上表现就是 dpkg 停在「Setting up com.jibo.jibokeyboard ...」不动好几分钟。
-# 注入名单现在是包里自带的静态 Filter（com.apple.UIKit + 常用 App），够用，不再扫。
+# 季伯键盘安装脚本：只做最轻的事——建共享目录、修权限、记一行日志，然后立刻退出。
+# 0.3.5 及更早会遍历所有 App 扫包名，真机上表现为 dpkg 卡在 Setting up。
+# 0.3.14：补上 chmod 的兜底路径（roothide 的 jbroot 里 chmod 有时不在 PATH，
+#         原来一行 chmod 被 2>/dev/null 吞掉，目录一直是 root:mobile 755，
+#         小助手（mobile 用户）写不进去，跨进程数据就废了）。
 
 LOGDIR=/var/mobile/Library/JiBoKeyboard
-mkdir -p "$LOGDIR" 2>/dev/null
-chmod 777 "$LOGDIR" 2>/dev/null
-echo "[$(date '+%m-%d %H:%M:%S')] postinst: 静态过滤名单，已跳过 App 扫描" >> "$LOGDIR/install.log" 2>/dev/null
+CACHEDIR=/var/mobile/Library/Caches/JiBoKeyboard
+mkdir -p "$LOGDIR" "$CACHEDIR" 2>/dev/null
+
+for C in chmod /bin/chmod /usr/bin/chmod /var/jb/usr/bin/chmod /var/jb/bin/chmod /var/jb/usr/libexec/chmod; do
+    if "$C" 0777 "$LOGDIR" "$CACHEDIR" 2>/dev/null; then break; fi
+done
+
+{
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst: 静态过滤名单，已跳过 App 扫描"
+    echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
+    echo "  perms: $(ls -ld "$CACHEDIR" 2>&1)"
+} >> "$LOGDIR/install.log" 2>/dev/null
 
 exit 0

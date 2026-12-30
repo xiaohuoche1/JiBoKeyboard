@@ -696,16 +696,21 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     if (now - self.lastPrefsAsk < 3.0) return;
     self.lastPrefsAsk = now;
     __weak typeof(self) weakSelf = self;
+    JBLogForce(@"键盘请求最新设置");
     JBHelperRequestValue(@"prefs", ^(id value) {
         __strong typeof(weakSelf) self2 = weakSelf;
-        if (!self2 || ![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
+        if (!self2) return;
+        if (![value isKindOfClass:[NSDictionary class]] || ![value count]) {
+            JBLogForce(@"小助手没有应答（通道未通），沿用本进程旧设置");
+            return;
+        }
         JBMergePrefsCache((NSDictionary *)value);
         self2.lastSkinSig = nil;
         [self2 layoutChips];
         [self2 applySkin];
         [self2 refreshChipStyles];
         [self2 syncToolbar];
-        JBLog(@"已从小助手取到设置(%lu 项)", (unsigned long)[(NSDictionary *)value count]);
+        JBLogForce(@"已从小助手取到设置(%lu 项)", (unsigned long)[(NSDictionary *)value count]);
     });
 }
 

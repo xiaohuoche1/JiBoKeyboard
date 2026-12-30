@@ -111,13 +111,14 @@ void JBHelperRequestValue(NSString *key, void (^handler)(id)) {
             CFNotificationSuspensionBehaviorDeliverImmediately);
     });
 
-    NSDictionary *req = @{@"token": token, @"key": key};
+    NSDictionary *req = @{@"token": token, @"key": key,
+                          @"from": NSProcessInfo.processInfo.processName ?: @"?"};
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)JBHelperRequestNotif, NULL,
         (__bridge CFDictionaryRef)req, YES);
 
     // 小助手不在就超时收尾，别让调用方永远等
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [JBCacheLock() lock];
         void (^h)(id) = gPendingReqs[token];
@@ -137,9 +138,14 @@ static void JBHelperRequestCallback(CFNotificationCenterRef center, void *observ
     NSString *token = req[@"token"];
     NSString *key = req[@"key"];
     if (![token isKindOfClass:[NSString class]] || ![key isKindOfClass:[NSString class]]) return;
+    NSString *from = req[@"from"];
     id value = nil;
     if ([key isEqualToString:@"prefs"]) value = JBPrefs();
     else value = JBSharedGet(key);
+    JBLogForce(@"小助手收到请求 key=%@ 来自 %@ → %@", key, from ?: @"?",
+               value ? ([value isKindOfClass:[NSDictionary class]] ?
+                        [NSString stringWithFormat:@"%lu 项", (unsigned long)[(NSDictionary *)value count]] :
+                        [NSString stringWithFormat:@"%lu 条", (unsigned long)[(NSArray *)value count]]) : @"无数据");
     if (!value) return;
     NSDictionary *rep = @{@"token": token, @"key": key, @"value": value};
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -150,6 +156,7 @@ static void JBHelperRequestCallback(CFNotificationCenterRef center, void *observ
 void JBHelperServeStart(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        JBLogForce(@"小助手应答通道已启动，数据目录 %@", JBSharedDir());
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             JBHelperRequestCallback, (__bridge CFStringRef)JBHelperRequestNotif, NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
@@ -173,13 +180,19 @@ NSString *JBSharedDir(void) {
         gLogLock = [[NSLock alloc] init];
         NSArray<NSString *> *candidates = @[
             @"/var/mobile/Library/JiBoKeyboard",
+            @"/var/mobile/Library/Caches/JiBoKeyboard",
             @"/var/jb/var/mobile/Library/JiBoKeyboard",
             [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject
                 stringByAppendingPathComponent:@"JiBoKeyboard"],
             [NSTemporaryDirectory() stringByAppendingPathComponent:@"JiBoKeyboard"],
         ];
+        NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *dir in candidates) {
-            if (dir.length && JBDirWritable(dir)) { gSharedDir = dir; break; }
+            if (!dir.length) continue;
+            if (![fm fileExistsAtPath:dir]) {
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+            if (JBDirWritable(dir)) { gSharedDir = dir; break; }
         }
         if (!gSharedDir) gSharedDir = NSTemporaryDirectory();
     });
