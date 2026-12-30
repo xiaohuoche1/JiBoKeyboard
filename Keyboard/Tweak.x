@@ -709,8 +709,15 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         [self2 layoutChips];
         [self2 applySkin];
         [self2 refreshChipStyles];
+        // ★ 0.3.16：这里原来漏了 syncToolbar，导致「设置里关掉的功能，
+        //   小助手取到新配置后胶囊还挂在工具条上」（微信/豆包最明显的那个现象）。
+        //   reloadPrefs 走的是同一套重建逻辑，但会连面板一起拆，
+        //   键盘刚弹出时面板是关的，所以直接用 syncToolbar 更稳。
         [self2 syncToolbar];
-        JBLogForce(@"已从小助手取到设置(%lu 项)", (unsigned long)[(NSDictionary *)value count]);
+        if (self2.openTab) [self2 rebuildPanelContent];
+        JBLogForce(@"已取到最新设置(%lu 项) 胶囊=%lu",
+                   (unsigned long)[(NSDictionary *)value count],
+                   (unsigned long)self2.chips.count);
     });
 }
 
@@ -1465,6 +1472,18 @@ static void JBHookWKContentView(void) {
 
 static void JBPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
                                    CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)object; (void)userInfo;
+    // 0.3.16：Darwin 通知的 userInfo 拿不到（系统不传），只能当响铃用。
+    // 真正的数据由小助手回灌到本进程容器，这里只负责「重读 + 重排」。
+    [[JBKeyboardManager shared] reloadPrefs];
+}
+
+// 小助手灌完数据后喊的这一声：重读容器里的 prefs.json，工具条就地重排
+static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer,
+                                  CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)object; (void)userInfo;
+    JBReloadPrefsCache();
+    JBReloadSharedCache();
     [[JBKeyboardManager shared] reloadPrefs];
 }
 
@@ -1487,6 +1506,12 @@ static void JBPrefsChangedCallback(CFNotificationCenterRef center, void *observe
                        bid, JBSharedDir());
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 JBPrefsChangedCallback, (__bridge CFStringRef)JBPrefsChangedNotif,
+                NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                JBPrefsPushedCallback, (__bridge CFStringRef)JBPrefsPushedNotif,
+                NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                JBPrefsPushedCallback, (__bridge CFStringRef)JBSharedPushedNotif,
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
             JBHookWKContentView();
             NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;

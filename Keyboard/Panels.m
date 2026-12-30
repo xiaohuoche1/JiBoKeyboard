@@ -156,12 +156,19 @@ static void JBWritePref(NSString *key, id value) {
 #pragma mark - 验证码 / 取件码
 
 - (void)buildCode:(UIView *)content {
-    // 验证码是小助手写的，沙盒里读不到 → 直接要一份最新的再重画
+    // 验证码是小助手写的，沙盒里读不到 → 直接要一份最新的再重画。
+    // ★ 只有在「内容真的变了」且面板还停在验证码页时才重建，否则
+    //   buildCode → 请求 → 回调 → rebuild → buildCode 会无限递归。
     __weak typeof(self) weakSelf = self;
     JBHelperRequestValue(@"codes", ^(id value) {
         if (![value isKindOfClass:[NSArray class]]) return;
+        id old = JBSharedGet(@"codes");
+        if ([old isKindOfClass:[NSArray class]] && [old isEqual:value]) return;
         JBMergeSharedCache(@"codes", value);
-        [weakSelf rebuildPanelContent];
+        __strong typeof(weakSelf) ws = weakSelf;
+        if (!ws) return;
+        if (![ws.openTab isEqualToString:@"code"]) return;
+        [ws rebuildPanelContent];
     });
     NSArray<NSDictionary *> *codes = [self validCodes];
     if (!codes.count) {
@@ -213,11 +220,22 @@ static void JBWritePref(NSString *key, id value) {
     __weak typeof(self) weakSelf = self;
     JBHelperRequestValue(@"notifications", ^(id value) {
         if (![value isKindOfClass:[NSArray class]]) return;
+        id old = JBSharedGet(@"notifications");
+        if ([old isKindOfClass:[NSArray class]] && [old isEqual:value]) return;
         JBMergeSharedCache(@"notifications", value);
-        [weakSelf rebuildPanelContent];
+        __strong typeof(weakSelf) ws = weakSelf;
+        if (!ws) return;
+        if (![ws.openTab isEqualToString:@"notif"]) return;
+        [ws rebuildPanelContent];
     });
-    // 打开面板即算已读，徽标清零
-    JBSharedSet(@"notifSeen", @([NSDate date].timeIntervalSince1970));
+    // 打开面板即算已读，徽标清零。
+    // ★ 只在「确实有未读」时写：buildNotif 会被 rebuildPanelContent 反复调用，
+    //   无条件写会让 notifSeen 每次都变 → 触发广播 → 小助手回灌 → 再重建，形成环。
+    double seen = [JBSharedGet(@"notifSeen") doubleValue];
+    BOOL hasUnread = NO;
+    for (NSDictionary *n in [self validNotifications])
+        if ([n[@"time"] doubleValue] > seen) { hasUnread = YES; break; }
+    if (hasUnread) JBSharedSet(@"notifSeen", @([NSDate date].timeIntervalSince1970));
 
     CGFloat w = content.bounds.size.width;
     NSArray<NSArray<NSString *> *> *filters = @[@[@"all", @"全部"], @[@"code", @"验证码"],

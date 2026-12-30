@@ -216,8 +216,151 @@ static void JBForegroundTick(void) {
     } @catch (id e) {}
 }
 
+#pragma mark - ★ 配置/数据同步引擎（0.3.16）
+// 为什么必须由小助手来做：
+//   微信、豆包这些 App 跑在自己的沙盒里，只能读写自己容器下的 Documents。
+//   设置页也一样，它写的那份只存在设置 App 自己的容器里。
+//   于是「设置里改了 → 微信里的键盘看不到」—— 这正是 0.3.15 的老毛病。
+//   唯一能同时读写所有容器的，是跑在 SpringBoard 里的这个小助手。
+//
+// 流程：
+//   任何进程改配置 → 响 JBPrefsChangedNotif（只传名字）
+//   → 小助手扫全部容器，挑 __v 最大的那份当权威
+//   → 写回每个容器 + 全局目录
+//   → 响 JBPrefsPushedNotif
+//   → 各 App 里的键盘重读自己容器 → 工具条立刻重排
+
+static NSString *const JBCtrBase = @"/var/mobile/Containers/Data/Application";
+
+/// 扫出所有存在 JiBoKeyboard 目录的 App 数据容器
+static NSArray<NSString *> *JBAllAppDirs(void) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *uuidList = [fm contentsOfDirectoryAtPath:JBCtrBase error:nil];
+    for (NSString *uuid in uuidList) {
+        NSString *docs = [NSString stringWithFormat:@"%@/%@/Documents", JBCtrBase, uuid];
+        NSString *dir = [docs stringByAppendingPathComponent:@"JiBoKeyboard"];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [out addObject:dir];
+    }
+    return out;
+}
+
+/// 全部容器目录 + 小助手自己的目录（SpringBoard 写在全局目录）
+static NSArray<NSString *> *JBAllSyncDirs(void) {
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithArray:JBAllAppDirs()];
+    NSString *mine = JBPrivateDir();
+    if (mine.length && ![out containsObject:mine]) [out addObject:mine];
+    return out;
+}
+
+static NSDictionary *JBNewestPrefsAcross(void) {
+    NSDictionary *best = nil;
+    double bestV = -DBL_MAX;
+    for (NSString *dir in JBAllSyncDirs()) {
+        NSDictionary *d = JBReadJSONFileInDir(dir, @"prefs.json");
+        if (![d isKindOfClass:[NSDictionary class]] || !d.count) continue;
+        id v = d[@"__v"];
+        double vv = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0;
+        if (vv > bestV) { bestV = vv; best = d; }
+    }
+    return best;
+}
+
+/// 把权威配置灌回所有容器
+static NSInteger JBPushPrefsToAll(void) {
+    NSDictionary *best = JBNewestPrefsAcross();
+    if (!best.count) return 0;
+    NSInteger n = 0;
+    for (NSString *dir in JBAllSyncDirs()) {
+        if (JBWritePrefsSnapshot(best, dir)) n++;
+    }
+    return n;
+}
+
+/// 共享数据（验证码/草稿/统计/通知/前台）也按「最新最全」合并后回灌
+static void JBPushSharedToAll(void) {
+    NSArray<NSString *> *keys = JBSharedKeys();
+    NSMutableDictionary<NSString *, id> *merged = [NSMutableDictionary dictionary];
+    for (NSString *key in keys) {
+        NSString *fname = [key stringByAppendingString:@".json"];
+        id winner = nil;
+        NSUInteger winnerCount = 0;
+        for (NSString *dir in JBAllSyncDirs()) {
+            id obj = JBReadJSONFileInDir(dir, fname);
+            if (!obj) continue;
+            NSUInteger cnt = [obj isKindOfClass:[NSArray class]] ? [(NSArray *)obj count] : 1;
+            if (cnt > winnerCount) { winnerCount = cnt; winner = obj; }
+        }
+        if (winner) merged[key] = winner;
+    }
+    for (NSString *dir in JBAllSyncDirs())
+        for (NSString *key in merged)
+            JBWriteJSONFileToDir(dir, [key stringByAppendingString:@".json"], merged[key]);
+}
+
+static NSTimeInterval gLastPush = 0;
+
+static void JBDoFullPush(NSString *reason) {
+    @try {
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - gLastPush < 0.25) return;   // 抖动保护：设置页拖滑块会连发
+        gLastPush = now;
+
+        NSInteger n = JBPushPrefsToAll();
+        JBPushSharedToAll();
+
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            (__bridge CFStringRef)JBPrefsPushedNotif, NULL, NULL, YES);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            (__bridge CFStringRef)JBSharedPushedNotif, NULL, NULL, YES);
+        JBLogForce(@"同步推送(%@) 配置已灌入 %ld 个容器", reason ?: @"?", (long)n);
+    } @catch (id e) {
+        JBLogForce(@"同步推送异常: %@", e);
+    }
+}
+
+static void JBChangedCallback(CFNotificationCenterRef center, void *observer,
+                              CFStringRef name, const void *object, CFDictionaryRef info) {
+    (void)center; (void)observer; (void)object; (void)info;
+    NSString *n = (__bridge NSString *)name;
+    JBDoFullPush([n containsString:@"shared"] ? @"共享数据" : @"配置");
+}
+
+static void JBHelperSyncStart(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        JBLogForce(@"同步引擎启动 容器数=%lu", (unsigned long)JBAllAppDirs().count);
+        for (NSString *n in @[JBPrefsChangedNotif, JBSharedStoreChangedNotif, JBHelperRequestNotif]) {
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                JBChangedCallback, (__bridge CFStringRef)n, NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately);
+        }
+        // 小助手自己启动时补一次，把上次没灌完的补齐
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ JBDoFullPush(@"启动补齐"); });
+        // ★ 兜底对账：通知有可能被系统在进程刚起/被杀时丢掉，
+        //   每 8 秒扫一次各容器的 __v，不一致才推。没人改配置时零开销。
+        [NSTimer scheduledTimerWithTimeInterval:8.0 repeats:YES block:^(NSTimer *t) {
+            @try {
+                NSDictionary *best = JBNewestPrefsAcross();
+                if (!best.count) return;
+                double bestV = [best[@"__v"] respondsToSelector:@selector(doubleValue)]
+                             ? [best[@"__v"] doubleValue] : 0;
+                for (NSString *dir in JBAllSyncDirs()) {
+                    NSDictionary *d = JBReadJSONFileInDir(dir, @"prefs.json");
+                    double v = [d[@"__v"] respondsToSelector:@selector(doubleValue)]
+                             ? [d[@"__v"] doubleValue] : -1;
+                    if (v != bestV) { JBDoFullPush(@"定时对账"); return; }
+                }
+            } @catch (id e) {}
+        }];
+    });
+}
+
 %ctor {
-    JBHelperServeStart();   // 键盘/设置页会用带载荷通知来要数据
+    JBHelperServeStart();
+    JBHelperSyncStart();
     @autoreleasepool {
         @try {
             JBLogForce(@"季伯键盘小助手加载 process=%@ sharedDir=%@ BBServer=%@",

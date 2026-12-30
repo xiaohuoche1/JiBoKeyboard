@@ -1,10 +1,11 @@
 #!/bin/sh
-# 季伯键盘安装脚本（0.3.15）
-# 1) 建共享目录并修权限（roothide 的 jbroot 里 chmod 常不在 PATH，要多路径兜底）
-# 2) dylib 归位：roothide 的 ElleKit 只扫 /usr/lib/TweakInject，
-#    而 theos 打包落在 /Library/MobileSubstrate/DynamicLibraries。
-#    这里把 dylib 复制到 TweakInject，并在旧目录留相对软链，
-#    这样两个加载器扫哪个都只加载同一份文件（dyld 按真实路径去重，不会重复注入）。
+# 季伯键盘安装脚本（0.3.16）
+# 1) 建共享目录并修权限
+# 2) dylib 归位到 /usr/lib/TweakInject（roothide 的 ElleKit 只扫这里）
+# 3) ★ 扫描本机所有 App，把完整 bundle id 名单重写进 Filter/Bundles
+#    0.3.15 之前只有出厂写死的 20 个 id —— 用户装的 200 多个 App 里
+#    绝大多数根本没被注入，所以「个别软件里工具条不出现」。
+# 4) 补齐存量 prefs.json 的 __v 版本号（0.3.16 同步算法依赖它）
 
 LOGDIR=/var/mobile/Library/JiBoKeyboard
 CACHEDIR=/var/mobile/Library/Caches/JiBoKeyboard
@@ -20,8 +21,10 @@ if [ ! -d "$TIDIR" ]; then
     done
 fi
 
+LOG="$LOGDIR/install.log"
+
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.15"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.16"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
     echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
     for n in JiBoKeyboard JiBoKeyboardHelper; do
@@ -37,6 +40,127 @@ fi
             echo "  skip: $n (src=$([ -f "$SRC" ] && echo y || echo n) tidir=$([ -d "$TIDIR" ] && echo y || echo n))"
         fi
     done
-} >> "$LOGDIR/install.log" 2>/dev/null
+} >> "$LOG" 2>/dev/null
+
+# ---------------------------------------------------------------
+# ★ 扫描全部 App，重建注入名单
+# ---------------------------------------------------------------
+gen_bundles() {
+    # 不改 Shell 名字 / 不带字母的包，一律跳过
+    APPBASE=/var/containers/Bundle/Application
+    [ -d "$APPBASE" ] || APPBASE=/private/var/containers/Bundle/Application
+    [ -d "$APPBASE" ] || return 1
+
+    TMPL="$TIDIR/.jibokb_bundle_list.tmp"
+    : > "$TMPL"
+
+    # 系统自带的这几个必留（输入框体验最需要工具条的地方）
+    cat >> "$TMPL" <<'EOF'
+com.apple.mobilenotes
+com.apple.MobileSMS
+com.apple.mobilesafari
+com.apple.mobilemail
+com.apple.MobileAddressBook
+com.apple.mobilecal
+com.apple.mobilenotes
+com.apple.reminders
+com.apple.DocumentsApp
+com.apple.Maps
+com.apple.iBooks
+EOF
+
+    # 取所有 App 的 CFBundleIdentifier：
+    # 先用「一次 grep 扫全部 Info.plist」的快路径（200+ 个 App 也只 fork 一次），
+    # 只有快路径抓到太少（全是二进制 plist）才退回逐个 plutil，避免安装时长时间卡住。
+    find "$APPBASE" -maxdepth 2 -name Info.plist -print0 2>/dev/null \
+        | xargs -0 grep -h -A1 '<key>CFBundleIdentifier</key>' 2>/dev/null \
+        | grep -o '<string>[^<]*</string>' 2>/dev/null \
+        | sed -e 's|<string>||' -e 's|</string>||' \
+        | awk 'NF && !seen[$0]++' >> "$TMPL"
+
+    FAST=$(wc -l < "$TMPL" 2>/dev/null | tr -d ' ')
+    [ -z "$FAST" ] && FAST=0
+    if [ "$FAST" -lt 30 ]; then
+        # 快路径没抓到（App 的 Info.plist 是二进制格式）→ 逐个解析
+        for d in "$APPBASE"/*/; do
+            INFO="${d}Info.plist"
+            [ -f "$INFO" ] || continue
+            BID=$(plutil -extract CFBundleIdentifier raw -o - "$INFO" 2>/dev/null)
+            if [ -z "$BID" ] && command -v python3 >/dev/null 2>&1; then
+                BID=$(python3 -c 'import plistlib,sys
+try:
+    d=plistlib.load(open(sys.argv[1],"rb")); print(d.get("CFBundleIdentifier",""))
+except Exception: pass' "$INFO" 2>/dev/null)
+            fi
+            [ -n "$BID" ] && echo "$BID" >> "$TMPL"
+        done
+    fi
+
+    # 去重（保序）+ 去掉空行 + 排除设置 App/SpringBoard/占位包
+    awk 'NF && !seen[$0]++' "$TMPL" \
+        | grep -v -e '^com\.apple\.Preferences$' -e '^com\.apple\.springboard$' \
+                  -e 'placeholder' -e 'Placeholder' > "$TMPL.uniq"
+    CNT=$(wc -l < "$TMPL.uniq" 2>/dev/null | tr -d ' ')
+    [ -z "$CNT" ] && CNT=0
+    [ "$CNT" -lt 5 ] && { rm -f "$TMPL" "$TMPL.uniq"; return 1; }
+
+    # 写最终 plist
+    OUT="$TIDIR/JiBoKeyboard.plist"
+    {
+        echo '<?xml version="1.0" encoding="UTF-8"?>'
+        echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        echo '<plist version="1.0">'
+        echo '<dict>'
+        echo '    <key>Filter</key>'
+        echo '    <dict>'
+        echo '        <key>Bundles</key>'
+        echo '        <array>'
+        sed 's/.*/            <string>&<\/string>/' "$TMPL.uniq"
+        echo '        </array>'
+        echo '    </dict>'
+        echo '</dict>'
+        echo '</plist>'
+    } > "$OUT.new" 2>/dev/null
+
+    if [ -s "$OUT.new" ]; then
+        mv -f "$OUT.new" "$OUT"
+        chmod 0644 "$OUT" 2>/dev/null
+        # 老路径上的副本也同步，两个加载器读到的是同一份名单
+        cp -f "$OUT" "/Library/MobileSubstrate/DynamicLibraries/JiBoKeyboard.plist" 2>/dev/null
+        echo "[$(date '+%m-%d %H:%M:%S')] 注入名单已重建：$CNT 个 App -> $OUT" >> "$LOG"
+    else
+        rm -f "$OUT.new"
+        echo "[$(date '+%m-%d %H:%M:%S')] 注入名单重建失败（保留出厂名单）" >> "$LOG"
+    fi
+    rm -f "$TMPL" "$TMPL.uniq"
+    return 0
+}
+
+gen_bundles
+
+# ---------------------------------------------------------------
+# 存量配置补 __v：0.3.15 的 prefs.json 没有版本号，
+# 不补的话 0.3.16 会认为所有副本都是 v0，分不清谁更新。
+# ---------------------------------------------------------------
+if [ -f "$LOGDIR/prefs.json" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$LOGDIR/prefs.json" >> "$LOG" 2>&1 <<'PYEOF'
+import sys, plistlib, os
+p = sys.argv[1]
+try:
+    with open(p, "rb") as f:
+        d = plistlib.load(f)
+    if isinstance(d, dict) and "__v" not in d:
+        d["__v"] = 1
+        tmp = p + ".tmp"
+        with open(tmp, "wb") as f:
+            plistlib.dump(d, f)
+        os.replace(tmp, p)
+        print("[prefs] 已补 __v=1 ->", p)
+    else:
+        print("[prefs] 已有 __v=", d.get("__v"), "->", p)
+except Exception as e:
+    print("[prefs] 处理失败:", e)
+PYEOF
+fi
 
 exit 0

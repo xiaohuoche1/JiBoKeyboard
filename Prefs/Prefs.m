@@ -371,13 +371,15 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    // 回到设置页：先用本地最新副本立即出界面（不留白），再请小助手补推一次
+    JBReloadPrefsCache();
     _specifiers = nil;
     [self reloadSpecifiers];
-    // 设置 App 和键盘不在一个沙盒里，直接问小助手要权威数据
     __weak typeof(self) weakSelf = self;
     JBHelperRequestValue(@"prefs", ^(id value) {
         __strong typeof(weakSelf) ws = weakSelf;
-        if (!ws || ![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
+        if (!ws) return;
+        if (![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
         JBMergePrefsCache((NSDictionary *)value);
         ws->_specifiers = nil;
         [ws reloadSpecifiers];
@@ -394,13 +396,28 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 - (id)getValue:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"jbKey"];
+    // 每次都实时读缓存：0.3.15 里这里读的是 JBPrefs()，缓存一旦被
+    // 旧的合并值污染（小助手旧版回的是旧快照），面板会一直显示老值。
     id v = JBPrefs()[key];
     return v ?: [spec propertyForKey:@"jbDefault"];
 }
 
 - (void)setValue:(id)value specifier:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"jbKey"];
-    if (key) JBWritePref(key, value);
+    if (!key) return;
+    // 写：缓存 + 自己容器 prefs.json（__v+1）+ 响一声让小助手回灌所有 App
+    JBWritePref(key, value);
+    // 开关/滑块这类单值项改完，工具条要立刻反映 —— 不用等用户退出去重进
+    if ([key hasPrefix:@"feat"] || [key isEqualToString:@"enabled"]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) ws = weakSelf;
+            if (!ws) return;
+            ws->_specifiers = nil;
+            [ws reloadSpecifiers];
+        });
+    }
 }
 
 - (void)openNotifExcludeEditor {
