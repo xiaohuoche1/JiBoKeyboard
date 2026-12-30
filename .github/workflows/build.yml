@@ -20,7 +20,11 @@ jobs:
       - name: Build rootless
         run: |
           rm -rf packages out-rootless
-          make clean package DEBUG=0 THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DEBUG=0
+          make clean DEBUG=0 THEOS_PACKAGE_SCHEME=rootless
+          # theos 每次 package 会把 .theos/_package_version 递增（-1、-2…），
+          # 两个 scheme 各跑一次就会出现版本号不一致，出包前抹掉它让两个包都落到 -1。
+          rm -f .theos/_package_version
+          make package DEBUG=0 THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DEBUG=0
           mkdir -p out-rootless
           VER=$(grep '^Version:' control | awk '{print $2}')
           cp "$(ls -t packages/*.deb | head -1)" "out-rootless/JiBoKeyboard-${VER}-test-rootless.deb"
@@ -28,7 +32,11 @@ jobs:
       - name: Build roothide
         run: |
           rm -rf packages out-roothide
-          make clean package DEBUG=0 THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_DEBUG=0
+          make clean DEBUG=0 THEOS_PACKAGE_SCHEME=roothide
+          # theos 每次 package 会把 .theos/_package_version 递增（-1、-2…），
+          # 两个 scheme 各跑一次就会出现版本号不一致，出包前抹掉它让两个包都落到 -1。
+          rm -f .theos/_package_version
+          make package DEBUG=0 THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_DEBUG=0
           mkdir -p out-roothide
           VER=$(grep '^Version:' control | awk '{print $2}')
           cp "$(ls -t packages/*.deb | head -1)" "out-roothide/JiBoKeyboard-${VER}-test-roothide.deb"
