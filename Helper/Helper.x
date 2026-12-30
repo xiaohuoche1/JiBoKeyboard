@@ -423,6 +423,7 @@ static void JBHelperSyncStart(void) {
                 // 持有引用防止被释放（static 变量，进程存活期内一直在）
                 static dispatch_source_t sKeepAlive = nil;
                 sKeepAlive = timer;
+                (void)sKeepAlive;   // 只是持有引用，读不读都算「用过」
             }
         });
     });
