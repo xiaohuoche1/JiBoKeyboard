@@ -58,6 +58,10 @@ static NSArray<NSDictionary *> *JBTabs(void) {
 @property (nonatomic, assign) NSUInteger reloadGeneration;
 @property (nonatomic, weak) UIResponder *lastLoggedResponder;
 @property (nonatomic, weak) UIView *lastLoggedOriginal;
+// 面板浮层：宿主 accessory 容器高度被系统固定，面板放容器里会溢出到键盘窗口后面
+// （真机 0.3.1 现象：工具条可见、点开面板全被键盘盖住），所以面板单独挂一层窗口。
+@property (nonatomic, strong, nullable) UIWindow *panelWindow;
+@property (nonatomic, strong, nullable) UIView *panelBackdrop;
 - (void)attachToHostWithKeyboardFrame:(CGRect)kbFrame;
 - (void)buildToolbar;
 - (void)startTimer;
@@ -188,6 +192,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 @interface JBKeyboardManager (AccessoryLayout)
 - (CGFloat)heightForContainer:(JBAccessoryContainerView *)container;
 - (void)layoutAccessory;
+- (void)layoutPanelOverlay;
 @end
 
 @implementation JBAccessoryContainerView
@@ -202,6 +207,26 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     [super layoutSubviews];
     if ([JBKeyboardManager shared].accessoryContainer == self)
         [[JBKeyboardManager shared] layoutAccessory];
+}
+@end
+
+// 面板浮层窗口的根视图：空白处必须返回 nil，触摸才会落回下面的
+// 工具条/键盘窗口，否则整块屏幕都被浮层吃掉。
+@interface JBPassThroughView : UIView
+@end
+@implementation JBPassThroughView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *v = [super hitTest:point withEvent:event];
+    return (v == self) ? nil : v;
+}
+@end
+@interface JBPassThroughRootVC : UIViewController
+@end
+@implementation JBPassThroughRootVC
+- (void)loadView {
+    JBPassThroughView *v = [[JBPassThroughView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    v.backgroundColor = [UIColor clearColor];
+    self.view = v;
 }
 @end
 
@@ -342,8 +367,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (self.accessoryContainer != container) {
-            // 换了输入框：先关面板，避免面板留在旧容器里
-            if (self.openTab) { self.openTab = nil; [self.panel removeFromSuperview]; }
+            // 换了输入框：先关面板（面板在独立浮层里，要连窗口一起收）
+            if (self.openTab) [self closePanel];
             self.accessoryContainer = container;
         }
 
@@ -369,10 +394,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         if (!self.toolbar) [self buildToolbar];
         self.toolbar.hidden = NO;
         if (self.toolbar.superview != container) [container addSubview:self.toolbar];
-        if (self.panel && self.openTab && self.panel.superview != container)
-            [container addSubview:self.panel];
         [container bringSubviewToFront:self.toolbar];
-        if (self.panel && self.openTab) [container bringSubviewToFront:self.panel];
+        // 面板不放进 accessory 容器（会被键盘盖住），只留工具条在这里
+        if (self.openTab && !self.hostMode) [self showPanelOverlay];
 
         [container invalidateIntrinsicContentSize];
         [self layoutAccessory];
@@ -519,6 +543,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             return;
         }
         [self layoutAccessory];
+        [self layoutPanelOverlay];
     } @catch (id e) {}
 }
 
@@ -651,23 +676,22 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.panel.backgroundColor = dark ? [UIColor colorWithRed:0.16 green:0.16 blue:0.20 alpha:0.98]
                                           : [UIColor colorWithWhite:0.985 alpha:0.98];
         self.panelTitle.textColor = dark ? [UIColor whiteColor] : [UIColor blackColor];
-        UIView *host = self.hostMode ? JBKeyWindow() : self.accessoryContainer;
-        if (!host) { [self closePanel]; return; }
-        if (self.panel.superview != host) [host addSubview:self.panel];
-        [host bringSubviewToFront:self.panel];
-        if (self.toolbar.superview == host) [host bringSubviewToFront:self.toolbar];
-        UIButton *close = [self.panel viewWithTag:777];
-        CGFloat hostW = host.bounds.size.width > 0 ? host.bounds.size.width
-                                                   : UIScreen.mainScreen.bounds.size.width;
-        close.frame = CGRectMake(hostW - 60, 4, 56, 36);
         // 面板内容按展开后的尺寸建：先定 panelContent 尺寸再填内容
+        CGFloat hostW = UIScreen.mainScreen.bounds.size.width;
         self.panelContent.frame = CGRectMake(0, 44, hostW, kPanelH - 44);
         for (UIView *v in [self.panelContent.subviews copy]) [v removeFromSuperview];
         [self buildPanelContent:tab into:self.panelContent];
-        [self layoutBars];
+        if (self.hostMode) {
+            UIView *host = JBKeyWindow();
+            if (!host) { [self closePanel]; return; }
+            if (self.panel.superview != host) [host addSubview:self.panel];
+            [host bringSubviewToFront:self.panel];
+            [self layoutBars];
+        } else {
+            [self showPanelOverlay];
+        }
         [self refreshChipStyles];
-        JBLogForce(@"panel open tab=%@", tab);
-        [self scheduleReloadInputViews];
+        JBLogForce(@"panel open tab=%@ overlay=%d", tab, (int)!self.hostMode);
     } @catch (id e) {
         JBLogForce(@"toggleTab %@ 异常: %@", tab, e);
         [self closePanel];
@@ -678,12 +702,94 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     BOOL wasOpen = self.openTab != nil;
     self.openTab = nil;
     [self.panel removeFromSuperview];
+    [self.panelBackdrop removeFromSuperview];
+    self.panelWindow.hidden = YES;
     [self refreshChipStyles];
-    if (wasOpen) {
-        JBLogForce(@"panel close");
-        [self layoutBars];
-        [self scheduleReloadInputViews];
+    if (wasOpen) JBLogForce(@"panel close");
+    if (self.hostMode) [self layoutBars];
+}
+
+#pragma mark - 面板浮层（压在所有窗口之上，不被键盘盖住）
+
+- (UIWindow *)ensurePanelWindow {
+    if (self.panelWindow) return self.panelWindow;
+    UIWindowScene *scene = nil;
+    UIResponder *cr = self.currentResponder;
+    UIWindow *hostWin = [cr isKindOfClass:UIView.class] ? ((UIView *)cr).window : nil;
+    if (!hostWin) hostWin = JBKeyWindow();
+    if ([hostWin.window isKindOfClass:UIWindowScene.class]) scene = (UIWindowScene *)hostWin.window;
+    if (!scene) {
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if ([s isKindOfClass:UIWindowScene.class] &&
+                s.activationState == UISceneActivationStateForegroundActive) {
+                scene = (UIWindowScene *)s; break;
+            }
+        }
     }
+    if (!scene) return nil;
+    UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
+    w.frame = scene.coordinateSpace.bounds;
+    // 键盘窗口就在同一个 scene 里、windowLevel 很高；比它再高一层才能盖住键盘。
+    CGFloat top = 0;
+    for (UIWindow *other in scene.windows) top = MAX(top, other.windowLevel);
+    w.windowLevel = top + 1;
+    w.backgroundColor = [UIColor clearColor];
+    w.rootViewController = [[JBPassThroughRootVC alloc] init];
+    w.hidden = YES;
+    self.panelWindow = w;
+    JBLogForce(@"面板浮层窗口已建 level=%.0f scene=%@", w.windowLevel, NSStringFromClass(scene.class));
+    return w;
+}
+
+- (void)showPanelOverlay {
+    @try {
+        UIWindow *w = [self ensurePanelWindow];
+        if (!w) { JBLogForce(@"面板浮层：没拿到 windowScene"); return; }
+        UIView *root = w.rootViewController.view;
+        root.frame = w.bounds;                       // 必须显式铺满，否则子视图没落点
+        if (!self.panelBackdrop) {
+            UIControl *bd = [[UIControl alloc] init];
+            bd.backgroundColor = [UIColor colorWithWhite:0 alpha:0.18];
+            bd.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [bd addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+            self.panelBackdrop = bd;
+        }
+        if (self.panelBackdrop.superview != root) [root addSubview:self.panelBackdrop];
+        if (self.panel.superview != root) [root addSubview:self.panel];
+        [root bringSubviewToFront:self.panel];
+        w.hidden = NO;
+        [self layoutPanelOverlay];
+    } @catch (id e) { JBLogForce(@"showPanelOverlay 异常: %@", e); }
+}
+
+- (void)layoutPanelOverlay {
+    @try {
+        UIWindow *w = self.panelWindow;
+        if (!w || w.hidden || !self.panel) return;
+        UIView *root = w.rootViewController.view;
+        root.frame = w.bounds;
+        CGFloat wd = root.bounds.size.width;
+        if (wd <= 0) wd = UIScreen.mainScreen.bounds.size.width;
+        CGFloat hgt = root.bounds.size.height;
+
+        // 键盘顶边（屏幕坐标）换算到浮层窗口坐标
+        CGFloat kbY = self.keyboardFrame.origin.y;
+        if (kbY <= 0 || kbY >= hgt) kbY = hgt - 291;
+        CGFloat kbTopInWindow = kbY - w.frame.origin.y;
+
+        // 面板压在工具条上方：工具条还留在 accessory 里，留着让它继续可点
+        CGFloat y = kbTopInWindow - kToolbarH - kPanelH;
+        if (y < 0) y = 0;
+        self.panel.frame = CGRectMake(0, y, wd, kPanelH);
+        self.panel.layer.cornerRadius = 16.0;
+        self.panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        self.panel.autoresizingMask = 0;
+        self.panelContent.frame = CGRectMake(0, 44, wd, kPanelH - 44);
+        UIButton *close = [self.panel viewWithTag:777];
+        close.frame = CGRectMake(wd - 60, 4, 56, 36);
+        // 蒙层只盖面板上方那片，工具条和键盘区域继续把触摸交给原窗口
+        self.panelBackdrop.frame = CGRectMake(0, 0, wd, MAX(0, y));
+    } @catch (id e) {}
 }
 
 #pragma mark - 轮询

@@ -155,6 +155,10 @@ static void JBWritePref(NSString *key, id value) {
         detail:nil cell:PSLinkListCell edit:nil];
     [theme setProperty:@"skinStyle" forKey:@"jbKey"];
     [theme setProperty:@0 forKey:@"jbDefault"];
+    // PSListItemsController 读的是 values / titles（validValues 只用于校验），
+    // 只给 valid* 会让「配色主题」页打开后一片空白（真机 0.3.1 已复现）。
+    [theme setProperty:@[@0, @1, @2, @3, @4] forKey:@"values"];
+    [theme setProperty:@[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"] forKey:@"titles"];
     [theme setProperty:@[@0, @1, @2, @3, @4] forKey:@"validValues"];
     [theme setProperty:@[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"] forKey:@"validTitles"];
     [theme setProperty:JBPrefsDomain forKey:@"defaults"];
