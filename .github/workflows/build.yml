@@ -7,7 +7,13 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # 托管 macOS 机经常 15 分钟抢不到被 cancelled（steps=0）。
+    # 两台不同镜像同时排队，任一台拿到机器就能出包。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -69,10 +75,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: JiBoKeyboard-rootless
+          name: JiBoKeyboard-rootless-${{ matrix.os }}
           path: out-rootless/*.deb
 
       - uses: actions/upload-artifact@v4
         with:
-          name: JiBoKeyboard-roothide
+          name: JiBoKeyboard-roothide-${{ matrix.os }}
           path: out-roothide/*.deb
