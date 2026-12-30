@@ -381,16 +381,24 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         if (!ws) return;
         if (![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
         JBMergePrefsCache((NSDictionary *)value);
-        ws->_specifiers = nil;
-        [ws reloadSpecifiers];
+        // 回调可能正好发生在表格更新期间，挪到下一轮 runloop 再重排，
+        // 直接 reloadSpecifiers 会踩到 UITableView 的「更新中」断言。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) ws2 = weakSelf;
+            if (!ws2 || !ws2.isViewLoaded) return;
+            ws2->_specifiers = nil;
+            [ws2 reloadSpecifiers];
+        });
     });
     JBHelperRequestValue(@"stats", ^(id value) {
         if (!value) return;
         JBMergeSharedCache(@"stats", value);
-        __strong typeof(weakSelf) ws = weakSelf;
-        if (!ws) return;
-        ws->_specifiers = nil;
-        [ws reloadSpecifiers];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) ws = weakSelf;
+            if (!ws || !ws.isViewLoaded) return;
+            ws->_specifiers = nil;
+            [ws reloadSpecifiers];
+        });
     });
 }
 

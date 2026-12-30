@@ -290,8 +290,11 @@ static void JBPersistPrefsEverywhere(NSDictionary *d) {
 
 NSDictionary *JBPrefs(void) {
     [JBCacheLock() lock];
-    NSDictionary *cached = gPrefsCache;
+    NSDictionary *cached = gPrefsCache ? [gPrefsCache copy] : nil;
     [JBCacheLock() unlock];
+    // ★ 0.3.18：必须返回副本。0.3.16/17 这里直接把 gPrefsCache 本体交出去，
+    //   调用方 JBMergePrefsCache(JBPrefs()) 就会「枚举的同时往同一个字典里写」，
+    //   真机表现是设置页/键盘 SIGABRT（崩溃栈停在 JBMergePrefsCache）。
     if (cached) return cached;
 
     NSDictionary *loaded = JBLoadNewestPrefs();
@@ -300,7 +303,7 @@ NSDictionary *JBPrefs(void) {
         gPrefsCache = [loaded mutableCopy] ?: [NSMutableDictionary dictionary];
         gPrefsCacheVersion = JBVersionOf(loaded);
     }
-    NSDictionary *out = gPrefsCache;
+    NSDictionary *out = [gPrefsCache copy];
     [JBCacheLock() unlock];
     return out;
 }
@@ -464,12 +467,27 @@ NSDictionary<NSString *, id> *JBReadSharedSnapshotFromDir(NSString *dir) {
 
 void JBMergePrefsCache(NSDictionary *dict) {
     if (![dict isKindOfClass:[NSDictionary class]] || !dict.count) return;
-    [JBCacheLock() lock];
-    if (!gPrefsCache) gPrefsCache = [NSMutableDictionary dictionary];
-    for (id k in dict) gPrefsCache[k] = dict[k];
-    double v = JBVersionOf(dict);
-    if (v > gPrefsCacheVersion) gPrefsCacheVersion = v;
-    [JBCacheLock() unlock];
+    @try {
+        // 源先拷一份：即使调用方传进来的就是缓存本体，也不会边枚举边改
+        NSDictionary *src = [dict copy];
+        [JBCacheLock() lock];
+        NSMutableDictionary *merged = gPrefsCache ? [gPrefsCache mutableCopy]
+                                                 : [NSMutableDictionary dictionary];
+        [JBCacheLock() unlock];
+        if (merged == src) return;   // 同一对象，没什么可并的
+        for (id k in src) {
+            id v = src[k];
+            if (!k || !v || ![k isKindOfClass:[NSString class]]) continue;
+            merged[k] = v;
+        }
+        double v = JBVersionOf(src);
+        [JBCacheLock() lock];
+        gPrefsCache = merged;
+        if (v > gPrefsCacheVersion) gPrefsCacheVersion = v;
+        [JBCacheLock() unlock];
+    } @catch (id e) {
+        JBLogForce(@"合并设置异常（已忽略）: %@", e);
+    }
 }
 
 void JBMergeSharedCache(NSString *key, id value) {
