@@ -1,22 +1,42 @@
 #!/bin/sh
-# 季伯键盘安装脚本：只做最轻的事——建共享目录、修权限、记一行日志，然后立刻退出。
-# 0.3.5 及更早会遍历所有 App 扫包名，真机上表现为 dpkg 卡在 Setting up。
-# 0.3.14：补上 chmod 的兜底路径（roothide 的 jbroot 里 chmod 有时不在 PATH，
-#         原来一行 chmod 被 2>/dev/null 吞掉，目录一直是 root:mobile 755，
-#         小助手（mobile 用户）写不进去，跨进程数据就废了）。
+# 季伯键盘安装脚本（0.3.15）
+# 1) 建共享目录并修权限（roothide 的 jbroot 里 chmod 常不在 PATH，要多路径兜底）
+# 2) dylib 归位：roothide 的 ElleKit 只扫 /usr/lib/TweakInject，
+#    而 theos 打包落在 /Library/MobileSubstrate/DynamicLibraries。
+#    这里把 dylib 复制到 TweakInject，并在旧目录留相对软链，
+#    这样两个加载器扫哪个都只加载同一份文件（dyld 按真实路径去重，不会重复注入）。
 
 LOGDIR=/var/mobile/Library/JiBoKeyboard
 CACHEDIR=/var/mobile/Library/Caches/JiBoKeyboard
 mkdir -p "$LOGDIR" "$CACHEDIR" 2>/dev/null
-
-for C in chmod /bin/chmod /usr/bin/chmod /var/jb/usr/bin/chmod /var/jb/bin/chmod /var/jb/usr/libexec/chmod; do
+for C in chmod /bin/chmod /usr/bin/chmod /var/jb/usr/bin/chmod /var/jb/bin/chmod; do
     if "$C" 0777 "$LOGDIR" "$CACHEDIR" 2>/dev/null; then break; fi
 done
 
+TIDIR=/usr/lib/TweakInject
+if [ ! -d "$TIDIR" ]; then
+    for C in mkdir /bin/mkdir /usr/bin/mkdir /var/jb/usr/bin/mkdir; do
+        if "$C" -p "$TIDIR" 2>/dev/null; then break; fi
+    done
+fi
+
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst: 静态过滤名单，已跳过 App 扫描"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.15"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
-    echo "  perms: $(ls -ld "$CACHEDIR" 2>&1)"
+    echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
+    for n in JiBoKeyboard JiBoKeyboardHelper; do
+        SRC="/Library/MobileSubstrate/DynamicLibraries/$n.dylib"
+        if [ -f "$SRC" ] && [ -d "$TIDIR" ]; then
+            cp -f "$SRC" "$TIDIR/$n.dylib" && chmod 0755 "$TIDIR/$n.dylib"
+            [ -f "/Library/MobileSubstrate/DynamicLibraries/$n.plist" ] && \
+                cp -f "/Library/MobileSubstrate/DynamicLibraries/$n.plist" "$TIDIR/$n.plist"
+            rm -f "$SRC"
+            ln -s "../../../usr/lib/TweakInject/$n.dylib" "$SRC"
+            echo "  moved: $n -> $TIDIR/$(ls -l "$TIDIR/$n.dylib" 2>&1 | awk '{print $5" bytes"}')"
+        else
+            echo "  skip: $n (src=$([ -f "$SRC" ] && echo y || echo n) tidir=$([ -d "$TIDIR" ] && echo y || echo n))"
+        fi
+    done
 } >> "$LOGDIR/install.log" 2>/dev/null
 
 exit 0
