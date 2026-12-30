@@ -795,9 +795,7 @@ static UIImage *JBPetImage(NSString *kind, BOOL excited) {
     UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 375, kToolbarH)];
     bar.backgroundColor = dark ? [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.96]
                                : [UIColor colorWithWhite:1 alpha:0.88];
-    // 顶部渐变细线
-    CAGradientLayer *line = JBGradientLayer(CGRectMake(0, 0, 2000, 2), dark);
-    [bar.layer addSublayer:line];
+    // 顶部不再加渐变细线（真机上就是一条紫色亮边，用户要求去掉）
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:bar.bounds];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
