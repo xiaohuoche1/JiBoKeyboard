@@ -24,7 +24,8 @@ static void JBAddCode(NSString *code, NSString *type, NSString *source) {
         [all addObject:@{@"code": code, @"type": type,
                          @"source": source ?: @"通知", @"time": @(now)}];
         while (all.count > 20) [all removeObjectAtIndex:0];
-        JBWriteJSON(@"codes.json", all);
+        JBWriteJSON(@"codes.json", all);   // 兜底
+        JBSharedSet(@"codes", all);         // 宿主 App / 设置页真正读的是这个
         JBLog(@"提取到%@ %@ 来源=%@", type, code, source);
     } @catch (id e) {}
 }
@@ -139,6 +140,7 @@ static void JBForegroundTick(void) {
         if (![bid isEqualToString:gLastForeground]) {
             gLastForeground = [bid copy];
             JBWriteJSON(@"foreground.json", @{@"bundleId": bid, @"time": @(now)});
+            JBSharedSet(@"foreground", @{@"bundleId": bid, @"time": @(now)});
             JBLog(@"前台 App -> %@", bid);
         } else {
             // 心跳刷新时间戳，键盘那边以 300 秒判新鲜

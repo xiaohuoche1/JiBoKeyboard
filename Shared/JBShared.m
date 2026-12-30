@@ -2,10 +2,29 @@
 #import <QuartzCore/QuartzCore.h>
 
 NSString *const JBPrefsDomain = @"com.jibo.jibokeyboard";
+NSString *const JBSharedStore = @"com.jibo.jibokeyboard.shared";
 NSString *const JBPrefsChangedNotif = @"com.jibo.jibokeyboard/prefsChanged";
 
 static NSString *gSharedDir = nil;
 static NSLock *gLogLock = nil;
+
+id JBSharedGet(NSString *key) {
+    @try {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)JBSharedStore);
+        CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)JBSharedStore);
+        return CFBridgingRelease(v);
+    } @catch (id e) { return nil; }
+}
+
+void JBSharedSet(NSString *key, id obj) {
+    @try {
+        CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                                 (__bridge CFPropertyListRef)obj,
+                                 (__bridge CFStringRef)JBSharedStore);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)JBSharedStore);
+    } @catch (id e) {}
+}
 
 static BOOL JBDirWritable(NSString *dir) {
     NSFileManager *fm = [NSFileManager defaultManager];

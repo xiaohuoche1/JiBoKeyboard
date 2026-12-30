@@ -190,7 +190,8 @@ static void JBWritePref(NSString *key, id value) {
 
 - (void)codeClear:(UIButton *)sender {
     JBWriteJSON(@"codes.json", @[]);
-    [self toggleTab:@"code"]; [self toggleTab:@"code"];
+    JBSharedSet(@"codes", @[]);
+    [self rebuildPanelContent];
 }
 
 #pragma mark - 图片取字 OCR
@@ -323,7 +324,7 @@ static void JBWritePref(NSString *key, id value) {
 
 - (void)memeStyleTapped:(UIButton *)sender {
     gMemeStyle = [objc_getAssociatedObject(sender, kJBDataKey) integerValue];
-    [self toggleTab:@"meme"]; [self toggleTab:@"meme"];
+    [self rebuildPanelContent];
 }
 
 - (void)memeGenerate:(UIButton *)sender {
@@ -413,10 +414,13 @@ static void JBWritePref(NSString *key, id value) {
 
 - (void)draftDelete:(UIButton *)sender {
     NSString *app = objc_getAssociatedObject(sender, kJBDataKey);
-    NSMutableDictionary *drafts = [JBReadJSON(@"drafts.json") mutableCopy] ?: [NSMutableDictionary dictionary];
+    id shared = JBSharedGet(@"drafts");
+    if (![shared isKindOfClass:[NSDictionary class]]) shared = JBReadJSON(@"drafts.json");
+    NSMutableDictionary *drafts = [shared mutableCopy] ?: [NSMutableDictionary dictionary];
     [drafts removeObjectForKey:app];
     JBWriteJSON(@"drafts.json", drafts);
-    [self toggleTab:@"draft"]; [self toggleTab:@"draft"];
+    JBSharedSet(@"drafts", drafts);
+    [self rebuildPanelContent];
 }
 
 #pragma mark - 错别字
@@ -503,7 +507,7 @@ static void JBWritePref(NSString *key, id value) {
 
 - (void)specialModeChanged:(UISegmentedControl *)seg {
     gSpecialMode = seg.selectedSegmentIndex;
-    [self toggleTab:@"special"]; [self toggleTab:@"special"];
+    [self rebuildPanelContent];
 }
 
 - (void)specialKeyTapped:(UIButton *)sender {

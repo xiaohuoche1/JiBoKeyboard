@@ -73,6 +73,8 @@ static NSArray<NSDictionary *> *JBTabs(void) {
 - (void)showPanelOverlay;
 - (UIWindow *)ensurePanelWindow;
 @property (nonatomic, copy, nullable) NSString *lastSkinSig;
+@property (nonatomic, assign) BOOL statsDirty;              // 统计只标脏，按秒合并落盘
+@property (nonatomic, assign) NSTimeInterval lastStatsFlush;
 - (NSArray<NSDictionary *> *)scanTypos:(NSString *)ctx;
 @end
 
@@ -518,6 +520,7 @@ static UIImage *JBPetImage(BOOL excited) {
     }
     [self startTimer];
     [self tick];
+    if (self.openTab) [self layoutPanelOverlay];   // 切表情键盘/换输入法时键盘高度会变
 }
 
 - (void)noteKeyboardWillHide {
@@ -814,6 +817,12 @@ static UIImage *JBPetImage(BOOL excited) {
     @try {
         UIWindow *w = [self ensurePanelWindow];
         if (!w) { JBLogForce(@"面板浮层：没拿到 windowScene"); return; }
+        if (w.windowScene) {   // 键盘窗口可能是在这之后才挂进来的，每次重算层级
+            CGFloat top = 0;
+            for (UIWindow *other in w.windowScene.windows)
+                if (other != w) top = MAX(top, other.windowLevel);
+            if (top + 1 > w.windowLevel) w.windowLevel = top + 1;
+        }
         self.panel.hidden = NO;
         if (self.panel.superview != w.rootViewController.view)
             [w.rootViewController.view addSubview:self.panel];
@@ -831,19 +840,23 @@ static UIImage *JBPetImage(BOOL excited) {
         // 键盘顶边（屏幕坐标）；面板底部离工具条留 10pt，不贴着工具条
         CGFloat kbY = self.keyboardFrame.origin.y;
         if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
-        CGFloat y = kbY - kToolbarH - 10.0 - kPanelH;
+        // 小屏（SE 一类）上 300pt 会和工具条打架，按可用高度自适应
+        CGFloat maxH = kbY - 44.0 - kToolbarH - 10.0;
+        CGFloat h = kPanelH;
+        if (maxH > 0 && h > maxH) h = MAX(180.0, maxH);
+        CGFloat y = kbY - kToolbarH - 10.0 - h;
         if (y < 44) y = 44;                     // 不顶到状态栏/刘海
-        CGRect pf = CGRectMake(0, y, wd, kPanelH);
+        CGRect pf = CGRectMake(0, y, wd, h);
 
         // 关键：浮层窗口只占面板那一块。工具条/键盘/App 上的触摸天然落到下层窗口，
         // 所以同一个标签能直接再点一次收起（整屏浮层会把这一层触摸吃掉）。
         w.frame = pf;
-        w.rootViewController.view.frame = CGRectMake(0, 0, wd, kPanelH);
-        self.panel.frame = CGRectMake(0, 0, wd, kPanelH);
+        w.rootViewController.view.frame = CGRectMake(0, 0, wd, h);
+        self.panel.frame = CGRectMake(0, 0, wd, h);
         self.panel.hidden = NO;
         self.panel.layer.cornerRadius = 16.0;
         self.panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-        self.panelContent.frame = CGRectMake(0, 44, wd, kPanelH - 44);
+        self.panelContent.frame = CGRectMake(0, 44, wd, h - 44);
         UIButton *close = [self.panel viewWithTag:777];
         close.frame = CGRectMake(wd - 60, 4, 56, 36);
     } @catch (id e) {}
@@ -897,6 +910,9 @@ static UIImage *JBPetImage(BOOL excited) {
             self.cachedTypos = [self scanTypos:ctx];
         }
         [self setBadge:@"typo" count:(NSInteger)self.cachedTypos.count];
+        if (self.statsDirty &&
+            [NSDate date].timeIntervalSince1970 - self.lastStatsFlush > 2.0)
+            [self saveStats];
         [self refreshPetLabel];
     } @catch (id e) {
         JBLog(@"tick 异常: %@", e);
@@ -912,7 +928,8 @@ static UIImage *JBPetImage(BOOL excited) {
 }
 
 - (void)loadStats {
-    NSDictionary *s = JBReadJSON(@"stats.json");
+    NSDictionary *s = JBSharedGet(@"stats");        // 设置 App 也要读同一份
+    if (![s isKindOfClass:[NSDictionary class]]) s = JBReadJSON(@"stats.json");
     self.stats = s ? [s mutableCopy] : [NSMutableDictionary dictionary];
     if (![self.stats[@"date"] isEqualToString:[self todayKey]]) {
         self.stats[@"date"] = [self todayKey];
@@ -922,7 +939,10 @@ static UIImage *JBPetImage(BOOL excited) {
 }
 
 - (void)saveStats {
+    self.statsDirty = NO;
+    self.lastStatsFlush = [NSDate date].timeIntervalSince1970;
     JBWriteJSON(@"stats.json", self.stats);
+    JBSharedSet(@"stats", self.stats);
 }
 
 - (NSInteger)petLevel {
@@ -961,7 +981,7 @@ static UIImage *JBPetImage(BOOL excited) {
             self.lastTypeAt = now;
             for (NSInteger i = 0; i < MIN(added, 20); i++)
                 [self.typeStamps addObject:@(now)];
-            [self saveStats];
+            self.statsDirty = YES;   // 每敲一个字就写一次文件太重，合并到 tick 里落盘
             [self bouncePet];
         }
     } else if (ctx.length < self.lastContext.length) {
@@ -1079,7 +1099,8 @@ static UIImage *JBPetImage(BOOL excited) {
 #pragma mark - 验证码 / 草稿 数据
 
 - (NSArray<NSDictionary *> *)validCodes {
-    NSArray *all = JBReadJSON(@"codes.json");
+    NSArray *all = JBSharedGet(@"codes");           // 小助手写在共享域，沙盒里也能读到
+    if (![all isKindOfClass:[NSArray class]]) all = JBReadJSON(@"codes.json");
     if (![all isKindOfClass:[NSArray class]]) return @[];
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSMutableArray *out = [NSMutableArray array];
@@ -1114,7 +1135,9 @@ static UIImage *JBPetImage(BOOL excited) {
         if (full.length < 4 || [full isEqualToString:self.lastDraftText]) return;
         self.lastDraftSaveAt = now;
         self.lastDraftText = full;
-        NSMutableDictionary *drafts = [JBReadJSON(@"drafts.json") mutableCopy] ?: [NSMutableDictionary dictionary];
+        id sharedDrafts = JBSharedGet(@"drafts");
+        if (![sharedDrafts isKindOfClass:[NSDictionary class]]) sharedDrafts = JBReadJSON(@"drafts.json");
+        NSMutableDictionary *drafts = [sharedDrafts mutableCopy] ?: [NSMutableDictionary dictionary];
         NSString *app = [self foregroundApp];
         drafts[app] = @{@"app": app, @"text": full, @"time": @(now)};
         // 清过期 + 限量
@@ -1129,12 +1152,14 @@ static UIImage *JBPetImage(BOOL excited) {
             [drafts removeObjectForKey:oldest];
         }
         JBWriteJSON(@"drafts.json", drafts);
+        JBSharedSet(@"drafts", drafts);              // 设置页「清空草稿」也靠这份
         JBLog(@"草稿已存 app=%@ len=%lu", app, (unsigned long)full.length);
     } @catch (id e) { JBLog(@"saveDraft 异常: %@", e); }
 }
 
 - (NSArray<NSDictionary *> *)validDrafts {
-    NSDictionary *drafts = JBReadJSON(@"drafts.json");
+    id shared = JBSharedGet(@"drafts");
+    NSDictionary *drafts = [shared isKindOfClass:[NSDictionary class]] ? shared : JBReadJSON(@"drafts.json");
     if (![drafts isKindOfClass:[NSDictionary class]]) return @[];
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSMutableArray *out = [NSMutableArray array];

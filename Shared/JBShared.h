@@ -29,6 +29,15 @@ void JBPostPrefsChanged(void);
 id _Nullable JBReadJSON(NSString *name);
 BOOL JBWriteJSON(NSString *name, id obj);
 
+/// 跨进程共享数据（codes / drafts / stats / foreground）：
+/// 走 cfprefsd 的 com.jibo.jibokeyboard.shared 域 —— SpringBoard 小助手写、
+/// 宿主 App 读、设置 App 读写，三方都能看见。
+/// 为什么不用文件：沙盒 App 写不进 /var/mobile/Library，各写各的容器就互相看不见
+/// （验证码面板一直空、设置页统计一直 0 都是这个原因）。文件只当兜底。
+extern NSString *const JBSharedStore;
+id _Nullable JBSharedGet(NSString *key);
+void JBSharedSet(NSString *key, id _Nullable obj);
+
 /// 品牌色：蓝紫渐变主色 + 橙色点缀
 UIColor *JBPrimaryColor(void);   // 蓝紫
 UIColor *JBAccentColor(void);    // 橙

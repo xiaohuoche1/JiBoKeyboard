@@ -113,7 +113,8 @@ static void JBWritePref(NSString *key, id value) {
 }
 
 - (NSString *)statsHeaderText {
-    NSDictionary *s = JBReadJSON(@"stats.json");
+    id shared = JBSharedGet(@"stats");   // 键盘在别的沙盒里写，只能走共享域
+    NSDictionary *s = [shared isKindOfClass:[NSDictionary class]] ? shared : JBReadJSON(@"stats.json");
     NSInteger today = [s[@"today"] integerValue];
     NSInteger total = [s[@"total"] integerValue];
     NSArray<NSNumber *> *marks = @[@0, @200, @600, @1500, @3000, @6000, @12000, @25000, @50000, @100000];
@@ -216,10 +217,11 @@ static void JBWritePref(NSString *key, id value) {
                                          animated:YES];
 }
 
-- (void)clearDrafts { JBWriteJSON(@"drafts.json", @{}); }
-- (void)clearCodes { JBWriteJSON(@"codes.json", @[]); }
+- (void)clearDrafts { JBWriteJSON(@"drafts.json", @{}); JBSharedSet(@"drafts", @{}); }
+- (void)clearCodes { JBWriteJSON(@"codes.json", @[]); JBSharedSet(@"codes", @[]); }
 - (void)resetStats {
     JBWriteJSON(@"stats.json", @{@"date": @"", @"today": @0, @"total": @0});
+    JBSharedSet(@"stats", @{@"date": @"", @"today": @0, @"total": @0});
     _specifiers = nil;
     [self reloadSpecifiers];
 }
