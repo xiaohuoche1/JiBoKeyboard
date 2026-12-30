@@ -43,8 +43,112 @@ LOG="$LOGDIR/install.log"
 } >> "$LOG" 2>/dev/null
 
 # ---------------------------------------------------------------
-# ★ 扫描全部 App，重建注入名单
+# ★ 扫描全部 App，重建注入名单（0.3.17 修正）
+#   0.3.16 的扫描路径写错：App 的 Info.plist 在 <APPBASE>/<UUID>/<X>.app/Info.plist
+#   相对 APPBASE 是第 3 层，而 find 用了 -maxdepth 2、兜底循环又漏了 .app，
+#   两边都扫不到 → 最终名单只剩脚本开头那 11 个「必留」项，
+#   微信/豆包等第三方 App 全被剔除，表现就是「所有 App 都没有工具条」。
+#   现在：快路径 -maxdepth 3，兜底 <UUID>/*.app/，且名单 = 出厂名单 ∪ 扫描结果，
+#   任何时候都不会比出厂名单更少。
 # ---------------------------------------------------------------
+gen_bundles() {
+    APPBASE=/var/containers/Bundle/Application
+    [ -d "$APPBASE" ] || APPBASE=/private/var/containers/Bundle/Application
+    [ -d "$APPBASE" ] || { echo "[$(date '+%m-%d %H:%M:%S')] 找不到 App 容器目录，保留出厂名单" >> "$LOG"; return 1; }
+
+    TMPL="$TIDIR/.jibokb_bundle_list.tmp"
+    : > "$TMPL"
+
+    # 出场名单先垫底（含 UIKit：加载器按框架 id 匹配时能覆盖全部 App）
+    cat >> "$TMPL" <<'EOF'
+com.apple.UIKit
+com.apple.mobilenotes
+com.apple.MobileSMS
+com.apple.mobilesafari
+com.apple.mobilemail
+com.apple.MobileAddressBook
+com.apple.mobilecal
+com.apple.reminders
+com.apple.DocumentsApp
+com.apple.Maps
+com.apple.iBooks
+com.tencent.xin
+com.tencent.wetype
+com.tencent.mqq
+com.bot.doubao
+com.ss.iphone.ugc.Aweme
+com.xingin.discover
+com.taobao.taobao4iphone
+com.tencent.QQMusic
+com.sina.weibo
+com.zhihu.ios
+com.tigisoftware.Filza
+org.coolstar.SileoStore
+com.apple.DocumentsApp
+EOF
+    FACTORY=$(wc -l < "$TMPL" | tr -d ' ')
+
+    # 快路径：一次 grep 扫全部 Info.plist（200+ 个 App 也只 fork 一次）
+    find "$APPBASE" -maxdepth 3 -name Info.plist -print0 2>/dev/null \
+        | xargs -0 grep -h -A1 '<key>CFBundleIdentifier</key>' 2>/dev/null \
+        | grep -o '<string>[^<]*</string>' 2>/dev/null \
+        | sed -e 's|<string>||' -e 's|</string>||' >> "$TMPL"
+
+    GOT=$(wc -l < "$TMPL" | tr -d ' ')
+    [ -z "$GOT" ] && GOT=0
+    if [ $((GOT - FACTORY)) -lt 5 ]; then
+        # 快路径没抓到（Info.plist 是二进制格式）→ 逐个 App 解析
+        for d in "$APPBASE"/*/*.app/; do
+            INFO="${d}Info.plist"
+            [ -f "$INFO" ] || continue
+            BID=$(plutil -extract CFBundleIdentifier raw -o - "$INFO" 2>/dev/null)
+            if [ -z "$BID" ] && command -v python3 >/dev/null 2>&1; then
+                BID=$(python3 -c 'import plistlib,sys
+try:
+    d=plistlib.load(open(sys.argv[1],"rb")); print(d.get("CFBundleIdentifier",""))
+except Exception: pass' "$INFO" 2>/dev/null)
+            fi
+            [ -n "$BID" ] && echo "$BID" >> "$TMPL"
+        done
+    fi
+
+    # 去重（保序）+ 排除设置 App / SpringBoard / 占位包
+    awk 'NF && !seen[$0]++' "$TMPL" \
+        | grep -v -e '^com\.apple\.Preferences$' -e '^com\.apple\.springboard$' \
+                  -e 'placeholder' -e 'Placeholder' > "$TMPL.uniq"
+    CNT=$(wc -l < "$TMPL.uniq" 2>/dev/null | tr -d ' ')
+    [ -z "$CNT" ] && CNT=0
+
+    OUT="$TIDIR/JiBoKeyboard.plist"
+    {
+        echo '<?xml version="1.0" encoding="UTF-8"?>'
+        echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        echo '<plist version="1.0">'
+        echo '<dict>'
+        echo '    <key>Filter</key>'
+        echo '    <dict>'
+        echo '        <key>Bundles</key>'
+        echo '        <array>'
+        sed 's/.*/            <string>&<\/string>/' "$TMPL.uniq"
+        echo '        </array>'
+        echo '    </dict>'
+        echo '</dict>'
+        echo '</plist>'
+    } > "$OUT.new" 2>/dev/null
+
+    if [ -s "$OUT.new" ]; then
+        mv -f "$OUT.new" "$OUT"
+        chmod 0644 "$OUT" 2>/dev/null
+        cp -f "$OUT" "/Library/MobileSubstrate/DynamicLibraries/JiBoKeyboard.plist" 2>/dev/null
+        echo "[$(date '+%m-%d %H:%M:%S')] 注入名单已重建：$CNT 个（出厂 $FACTORY 个 ∪ 扫描）-> $OUT" >> "$LOG"
+    else
+        rm -f "$OUT.new"
+        echo "[$(date '+%m-%d %H:%M:%S')] 注入名单重建失败（保留出厂名单）" >> "$LOG"
+    fi
+    rm -f "$TMPL" "$TMPL.uniq"
+    return 0
+}
+
 gen_bundles() {
     # 不改 Shell 名字 / 不带字母的包，一律跳过
     APPBASE=/var/containers/Bundle/Application
