@@ -1,0 +1,389 @@
+#import <UIKit/UIKit.h>
+#import "Preferences/PSListController.h"
+#import "Preferences/PSSpecifier.h"
+#import "../Shared/JBShared.h"
+
+// 季伯键盘设置页：设置 → 季伯键盘
+
+static NSString *const JBAuthorRepo = @"https://xiaohuoche1.github.io/jibo-repo/";
+static const NSInteger JBQQGroupUin = 934601686;
+
+static void JBWritePref(NSString *key, id value) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)value,
+                             (__bridge CFStringRef)JBPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
+    JBPostPrefsChanged();
+}
+
+#pragma mark - 快捷输入码编辑器
+
+@interface JBShortcutEditorController : UIViewController
+@property (nonatomic, strong) UITextView *textView;
+@end
+
+@implementation JBShortcutEditorController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"快捷输入码";
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(16, 100, self.view.bounds.size.width - 32, 64)];
+    hint.numberOfLines = 0;
+    hint.font = [UIFont systemFontOfSize:13];
+    hint.textColor = [UIColor grayColor];
+    hint.text = @"一行一条，格式：码=展开内容\n例：dz=广东省深圳市…  sjh=13812345678\n变量：{date} 日期  {time} 时间  {week} 星期";
+    [self.view addSubview:hint];
+    self.textView = [[UITextView alloc]
+        initWithFrame:CGRectMake(16, 170, self.view.bounds.size.width - 32, 300)];
+    self.textView.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
+    self.textView.layer.cornerRadius = 12;
+    self.textView.layer.borderWidth = 1;
+    self.textView.layer.borderColor = [UIColor colorWithWhite:0.85 alpha:1].CGColor;
+    self.textView.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.textView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    NSString *raw = JBStringPref(@"shortcutCodes");
+    self.textView.text = raw.length ? raw :
+        @"dz=请在这里填你的地址\nsjh=请在这里填你的手机号\nrq={date}\nsj={time}\nxq={week}";
+    [self.view addSubview:self.textView];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"保存" style:UIBarButtonItemStyleDone
+               target:self action:@selector(save)];
+}
+- (void)save {
+    JBWritePref(@"shortcutCodes", self.textView.text ?: @"");
+    [self.navigationController popViewControllerAnimated:YES];
+}
+@end
+
+#pragma mark - 设置主页
+
+@interface JiBoKeyboardRootController : PSListController
+@end
+
+@implementation JiBoKeyboardRootController
+
+- (PSSpecifier *)switchSpec:(NSString *)name key:(NSString *)key def:(BOOL)def {
+    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
+        set:@selector(setValue:specifier:) get:@selector(getValue:)
+        detail:nil cell:PSSwitchCell edit:nil];
+    [s setProperty:key forKey:@"jbKey"];
+    [s setProperty:@(def) forKey:@"jbDefault"];
+    // 标准 PSSwitchCell 要显式指明偏好域，否则它会写 bundle 自己的域，
+    // 键盘本体读 com.jibo.jibokeyboard 拿不到新值（表现为开关关了但工具条还在）。
+    [s setProperty:JBPrefsDomain forKey:@"defaults"];
+    return s;
+}
+
+- (PSSpecifier *)sliderSpec:(NSString *)name key:(NSString *)key
+                        min:(double)min max:(double)max def:(double)def {
+    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
+        set:@selector(setValue:specifier:) get:@selector(getValue:)
+        detail:nil cell:PSSliderCell edit:nil];
+    [s setProperty:key forKey:@"jbKey"];
+    [s setProperty:@(def) forKey:@"jbDefault"];
+    [s setProperty:@(min) forKey:@"min"];
+    [s setProperty:@(max) forKey:@"max"];
+    [s setProperty:@YES forKey:@"showValue"];
+    [s setProperty:JBPrefsDomain forKey:@"defaults"];
+    return s;
+}
+
+- (PSSpecifier *)editSpec:(NSString *)name key:(NSString *)key placeholder:(NSString *)ph {
+    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
+        set:@selector(setValue:specifier:) get:@selector(getValue:)
+        detail:nil cell:PSEditTextCell edit:nil];
+    [s setProperty:key forKey:@"jbKey"];
+    [s setProperty:@"" forKey:@"jbDefault"];
+    if (ph) [s setProperty:ph forKey:@"placeholder"];
+    [s setProperty:JBPrefsDomain forKey:@"defaults"];
+    return s;
+}
+
+- (PSSpecifier *)buttonSpec:(NSString *)name action:(SEL)action {
+    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
+        set:nil get:nil detail:nil cell:PSButtonCell edit:nil];
+    s->action = action;
+    return s;
+}
+
+- (PSSpecifier *)group:(NSString *)name footer:(NSString *)footer {
+    PSSpecifier *g = [PSSpecifier groupSpecifierWithName:name];
+    if (footer) [g setProperty:footer forKey:PSFooterTextGroupKey];
+    return g;
+}
+
+- (NSString *)statsHeaderText {
+    NSDictionary *s = JBReadJSON(@"stats.json");
+    NSInteger today = [s[@"today"] integerValue];
+    NSInteger total = [s[@"total"] integerValue];
+    NSArray<NSNumber *> *marks = @[@0, @200, @600, @1500, @3000, @6000, @12000, @25000, @50000, @100000];
+    NSInteger lv = 1;
+    for (NSNumber *m in marks) if (total >= m.integerValue) lv = [marks indexOfObject:m] + 1;
+    return [NSString stringWithFormat:@"小宠物 Lv.%ld · 今日 %ld 字 · 累计 %ld 字",
+            (long)lv, (long)today, (long)total];
+}
+
+- (NSArray *)specifiers {
+    if (_specifiers) return _specifiers;
+    NSMutableArray *specs = [NSMutableArray array];
+
+    [specs addObject:[self group:@"季伯键盘" footer:[self statsHeaderText]]];
+    [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
+
+    [specs addObject:[self group:@"效率" footer:nil]];
+    [specs addObject:[self switchSpec:@"快捷输入码" key:@"featShortcut" def:YES]];
+    PSSpecifier *edit = [PSSpecifier preferenceSpecifierNamed:@"编辑快捷输入码" target:self
+        set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    edit->action = @selector(openShortcutEditor);
+    [specs addObject:edit];
+    [specs addObject:[self switchSpec:@"验证码 / 取件码一键填" key:@"featCode" def:YES]];
+    [specs addObject:[self switchSpec:@"复制图片提取文字" key:@"featOCR" def:YES]];
+    [specs addObject:[self switchSpec:@"草稿保险箱" key:@"featDraft" def:YES]];
+    [specs addObject:[self switchSpec:@"错别字检查" key:@"featTypo" def:YES]];
+    [specs addObject:[self switchSpec:@"专用小键盘（车牌/金额/日期）" key:@"featSpecial" def:YES]];
+
+    [specs addObject:[self group:@"创作" footer:nil]];
+    [specs addObject:[self switchSpec:@"大字表情生成" key:@"featMeme" def:YES]];
+    [specs addObject:[self switchSpec:@"手写涂鸦板" key:@"featDoodle" def:YES]];
+    [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
+
+    [specs addObject:[self group:@"外观"
+        footer:@"工具条配色只作用于季伯工具条和展开面板（系统键盘层改不了微信输入法按键本身，改个颜色也行）。五套主题：蓝紫/深空灰/青蓝/粉白/橙红，也可在工具条「美化」面板里点选，即时生效；背景图填图片完整路径，如 /var/mobile/Library/JiBoKeyboard/bg.png"]];
+    [specs addObject:[self switchSpec:@"工具条配色" key:@"featSkin" def:YES]];
+    PSSpecifier *theme = [PSSpecifier preferenceSpecifierNamed:@"配色主题" target:self
+        set:@selector(setValue:specifier:) get:@selector(getValue:)
+        detail:nil cell:PSLinkListCell edit:nil];
+    [theme setProperty:@"skinStyle" forKey:@"jbKey"];
+    [theme setProperty:@0 forKey:@"jbDefault"];
+    [theme setProperty:@[@0, @1, @2, @3, @4] forKey:@"validValues"];
+    [theme setProperty:@[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"] forKey:@"validTitles"];
+    [theme setProperty:JBPrefsDomain forKey:@"defaults"];
+    [specs addObject:theme];
+    [specs addObject:[self switchSpec:@"深色模式自动深空灰" key:@"skinDarkAuto" def:YES]];
+    [specs addObject:[self sliderSpec:@"面板圆角" key:@"skinCornerRadius" min:0 max:20 def:12]];
+    [specs addObject:[self sliderSpec:@"工具条透明度" key:@"skinOpacity" min:0.3 max:1.0 def:0.92]];
+    [specs addObject:[self sliderSpec:@"字体大小" key:@"skinFontScale" min:0.8 max:1.4 def:1.0]];
+    [specs addObject:[self editSpec:@"背景图路径" key:@"skinBgImagePath"
+                        placeholder:@"/var/mobile/Library/JiBoKeyboard/bg.png"]];
+
+    [specs addObject:[self group:@"高级"
+        footer:[NSString stringWithFormat:
+            @"每个功能可单独关（隔离排查）。日志：%@/JiBoKeyboard.log\n"
+            @"工具条不出现时，把日志里「季伯键盘本体加载」和「accessory attach」两行发给季伯腾。",
+            JBSharedDir()]]];
+    [specs addObject:[self switchSpec:@"旧宿主窗口模式（实验）" key:@"legacyHostMode" def:NO]];
+    [specs addObject:[self switchSpec:@"调试日志" key:@"debugLog" def:NO]];
+    [specs addObject:[self buttonSpec:@"清空草稿" action:@selector(clearDrafts)]];
+    [specs addObject:[self buttonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
+    [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
+
+    [specs addObject:[self group:@"关于与支持"
+        footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者/维护者：季伯腾", JBAuthorRepo]]];
+    [specs addObject:[self buttonSpec:@"打开季伯软件源（添加到 Sileo / Zebra）"
+                               action:@selector(openAuthorRepo)]];
+    [specs addObject:[self buttonSpec:@"复制软件源地址" action:@selector(copyAuthorRepo)]];
+    [specs addObject:[self buttonSpec:@"赞助一下（喝杯饮料）" action:@selector(showSponsor)]];
+    [specs addObject:[self buttonSpec:[NSString stringWithFormat:@"加入 QQ 群（%ld）", (long)JBQQGroupUin]
+                               action:@selector(joinQQGroup)]];
+
+    _specifiers = specs;
+    return _specifiers;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    _specifiers = nil;
+    [self reloadSpecifiers];
+}
+
+- (id)getValue:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"jbKey"];
+    id v = JBPrefs()[key];
+    return v ?: [spec propertyForKey:@"jbDefault"];
+}
+
+- (void)setValue:(id)value specifier:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"jbKey"];
+    if (key) JBWritePref(key, value);
+}
+
+- (void)openShortcutEditor {
+    [self.navigationController pushViewController:[[JBShortcutEditorController alloc] init]
+                                         animated:YES];
+}
+
+- (void)clearDrafts { JBWriteJSON(@"drafts.json", @{}); }
+- (void)clearCodes { JBWriteJSON(@"codes.json", @[]); }
+- (void)resetStats {
+    JBWriteJSON(@"stats.json", @{@"date": @"", @"today": @0, @"total": @0});
+    _specifiers = nil;
+    [self reloadSpecifiers];
+}
+
+#pragma mark - 提示
+
+- (void)alertText:(NSString *)text {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"季伯键盘"
+                                                               message:text
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                          style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+#pragma mark - 作者源（Sileo / Zebra / Cydia）
+
+// Sileo 认 sileo://source/<地址>，Zebra 认 zbra://sources/add/<地址>，Cydia 只认分享链。
+// 三个挨个试，谁装了谁接住。Preferences 进程没声明 scheme 白名单，canOpenURL 一律返回 NO，
+// 所以直接发，靠 openURL 完成回调判断到底成没成。
+- (void)openAuthorRepo {
+    NSArray<NSString *> *links = @[
+        [@"sileo://source/" stringByAppendingString:JBAuthorRepo],
+        [@"zbra://sources/add/" stringByAppendingString:JBAuthorRepo],
+        [@"cydia://url/https://cydia.saurik.com/api/share#?source=" stringByAppendingString:JBAuthorRepo],
+    ];
+    [self tryStoreLink:links index:0];
+}
+
+- (void)tryStoreLink:(NSArray<NSString *> *)links index:(NSInteger)i {
+    UIApplication *app = UIApplication.sharedApplication;
+    if (i >= (NSInteger)links.count || !app) {
+        [self alertText:[@"这台机上没找到 Sileo / Zebra / Cydia。\n源地址：\n"
+                        stringByAppendingString:JBAuthorRepo]];
+        return;
+    }
+    NSURL *url = [NSURL URLWithString:links[i]];
+    if (!url) { [self tryStoreLink:links index:i + 1]; return; }
+    __weak typeof(self) weakSelf = self;
+    [app openURL:url options:@{} completionHandler:^(BOOL ok) {
+        if (!ok) [weakSelf tryStoreLink:links index:i + 1];
+    }];
+}
+
+- (void)copyAuthorRepo {
+    [UIPasteboard generalPasteboard].string = JBAuthorRepo;
+    [self alertText:[@"源地址已复制：\n" stringByAppendingString:JBAuthorRepo]];
+}
+
+#pragma mark - 赞助面板
+
+// 半透明蒙层 + 圆角卡片 + 收款码；SponsorQR.png 缺失时降级成文字提示。
+- (void)showSponsor {
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    vc.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+
+    UIControl *backdrop = [[UIControl alloc] initWithFrame:vc.view.bounds];
+    backdrop.backgroundColor = [UIColor clearColor];
+    [backdrop addTarget:self action:@selector(closeSponsorPanel)
+       forControlEvents:UIControlEventTouchUpInside];
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [vc.view addSubview:backdrop];
+
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    card.layer.cornerRadius = 16.0;
+    card.layer.masksToBounds = YES;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [vc.view addSubview:card];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = @"赞助一下（喝杯饮料）";
+    title.font = [UIFont boldSystemFontOfSize:17];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:title];
+
+    UIImage *qrImage = [UIImage imageNamed:@"SponsorQR.png"
+                                  inBundle:[NSBundle bundleForClass:[self class]]
+             compatibleWithTraitCollection:nil];
+    UIImageView *qr = [[UIImageView alloc] initWithImage:qrImage];
+    qr.contentMode = UIViewContentModeScaleAspectFit;
+    qr.layer.cornerRadius = 8.0;
+    qr.layer.masksToBounds = YES;
+    qr.hidden = (qrImage == nil);
+    qr.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:qr];
+
+    UILabel *hint = [[UILabel alloc] init];
+    hint.text = qrImage ? @"微信扫一扫上面的二维码即可赞助，也可以截图后从相册选图付款"
+                        : @"本包里没带收款码（SponsorQR.png）。\n进 QQ 群找群主，或直接找季伯腾赞助。";
+    hint.font = [UIFont systemFontOfSize:13];
+    hint.textColor = [UIColor secondaryLabelColor];
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.numberOfLines = 0;
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:hint];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setTitle:@"关闭" forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:15];
+    [close addTarget:self action:@selector(closeSponsorPanel)
+    forControlEvents:UIControlEventTouchUpInside];
+    close.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:close];
+
+    NSMutableArray *constraints = [NSMutableArray arrayWithArray:@[
+        [card.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:300.0],
+
+        [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:16.0],
+        [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [title.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [qr.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:12.0],
+        [qr.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+
+        [hint.topAnchor constraintEqualToAnchor:qr.bottomAnchor constant:10.0],
+        [hint.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
+        [hint.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
+
+        [close.topAnchor constraintEqualToAnchor:hint.bottomAnchor constant:6.0],
+        [close.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [close.heightAnchor constraintEqualToConstant:40.0],
+        [close.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10.0],
+    ]];
+    if (qrImage) {
+        [constraints addObjectsFromArray:@[
+            [qr.widthAnchor constraintEqualToConstant:200.0],
+            [qr.heightAnchor constraintEqualToConstant:272.0],
+        ]];
+    } else {
+        [constraints addObject:[qr.heightAnchor constraintEqualToConstant:0.0]];
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
+
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)closeSponsorPanel {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+#pragma mark - QQ 群
+
+- (void)joinQQGroup {
+    NSString *deep = [NSString stringWithFormat:
+        @"mqqapi://card/show_pslcard?src_type=internal&version=1&uin=%ld&card_type=group&source=qrcode",
+        (long)JBQQGroupUin];
+    NSURL *qq = [NSURL URLWithString:deep];
+    __weak typeof(self) weakSelf = self;
+    if (qq && [UIApplication.sharedApplication respondsToSelector:
+               @selector(openURL:options:completionHandler:)]) {
+        [UIApplication.sharedApplication openURL:qq options:@{}
+                               completionHandler:^(BOOL ok) {
+            if (!ok) [weakSelf openQQGroupWeb];
+        }];
+    } else {
+        [self openQQGroupWeb];
+    }
+}
+
+- (void)openQQGroupWeb {
+    NSURL *web = [NSURL URLWithString:
+        [NSString stringWithFormat:@"https://qun.qq.com/?groupuin=%ld", (long)JBQQGroupUin]];
+    if (web) [UIApplication.sharedApplication openURL:web options:@{} completionHandler:nil];
+}
+
+@end

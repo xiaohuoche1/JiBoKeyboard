@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  季伯键盘本体注入目标（0.3.0 系统键盘层）：
+  不加 Filter，注入所有进程，跑在宿主 App 里，hook 输入框的 inputAccessoryView，
+  工具条拼在 App 原 accessory 下方、任意键盘上方。
+  为什么不写 Filter=Bundles(com.apple.UIKit)：CydiaSubstrate 支持按框架 bundle id
+  延迟注入，但 rootless/roothide 的加载器对框架名匹配行为不一致，真机风险太大；
+  全进程注入最稳，进程自检（JBShouldRunInProcess）跳过 SpringBoard / 设置 App / appex，
+  其余进程只加载不挂任何界面。
+  也不再注入微信输入法键盘扩展——真机已证明 RootHide 进不了 appex。
+-->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

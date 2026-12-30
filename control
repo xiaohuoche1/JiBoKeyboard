@@ -1,0 +1,9 @@
+Package: com.jibo.jibokeyboard
+Name: 季伯键盘
+Version: 0.3.0
+Architecture: iphoneos-arm64
+Maintainer: 季伯腾
+Author: 季伯腾
+Section: Tweaks
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
+Description: 系统键盘层增强：任意键盘上方季伯工具条（快捷输入码/打字小宠物/验证码一键填/图片取字/大字表情/草稿保险箱/错别字检查/专用小键盘/手写涂鸦/工具条美化）

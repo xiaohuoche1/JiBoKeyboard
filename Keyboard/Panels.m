@@ -1,0 +1,662 @@
+#import "JBManager.h"
+#import "JBDoodleView.h"
+#import <Vision/Vision.h>
+#import <objc/runtime.h>
+
+// 九个展开面板。面板容器（标题/副标题/关闭）在 Tweak.x，这里只填内容。
+
+static const void *kJBDataKey = &kJBDataKey;
+static NSString *gOCRResult = nil;
+static NSInteger gMemeStyle = 0;      // 0 渐变 1 纯色 2 深色
+static NSInteger gSpecialMode = 0;    // 0 车牌 1 金额 2 日期
+static JBDoodleView *gDoodle = nil;
+
+static BOOL JBDark(UIView *v) {
+    return v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+static UIColor *JBCardBG(UIView *v) {
+    return JBDark(v) ? [UIColor colorWithWhite:1 alpha:0.08]
+                     : [UIColor colorWithWhite:0.96 alpha:1];
+}
+static UIColor *JBTextColor(UIView *v) {
+    return JBDark(v) ? [UIColor whiteColor] : [UIColor blackColor];
+}
+
+static void JBWritePref(NSString *key, id value) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)value,
+                             (__bridge CFStringRef)JBPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
+    JBPostPrefsChanged();
+}
+
+@interface JBKeyboardManager (Panels)
+@end
+
+@implementation JBKeyboardManager (Panels)
+
+#pragma mark - 通用控件
+
+- (UIScrollView *)scrollIn:(UIView *)content {
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:content.bounds];
+    sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    sv.showsVerticalScrollIndicator = NO;
+    [content addSubview:sv];
+    return sv;
+}
+
+- (UIButton *)cardButton:(NSString *)title sub:(NSString *)sub
+                   frame:(CGRect)frame action:(SEL)action data:(id)data {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = frame;
+    b.backgroundColor = JBCardBG(self.panelContent);
+    b.layer.cornerRadius = 12;
+    b.layer.borderWidth = 1;
+    b.layer.borderColor = [UIColor colorWithWhite:JBDark(self.panelContent) ? 0.35 : 0.88 alpha:1].CGColor;
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    b.contentEdgeInsets = UIEdgeInsetsMake(6, 12, 6, 10);
+    b.titleLabel.numberOfLines = 2;
+    NSString *text = sub.length ? [NSString stringWithFormat:@"%@\n%@", title, sub] : title;
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:text];
+    [attr addAttributes:@{NSFontAttributeName: [UIFont boldSystemFontOfSize:14],
+                          NSForegroundColorAttributeName: JBTextColor(self.panelContent)}
+                  range:NSMakeRange(0, title.length)];
+    if (sub.length) {
+        [attr addAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:11.5],
+                              NSForegroundColorAttributeName: [UIColor grayColor]}
+                      range:NSMakeRange(title.length + 1, sub.length)];
+    }
+    [b setAttributedTitle:attr forState:UIControlStateNormal];
+    if (data) objc_setAssociatedObject(b, kJBDataKey, data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (UILabel *)emptyLabel:(NSString *)text in:(UIView *)content {
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectInset(content.bounds, 20, 30)];
+    l.text = text;
+    l.numberOfLines = 0;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.font = [UIFont systemFontOfSize:13];
+    l.textColor = [UIColor grayColor];
+    [content addSubview:l];
+    return l;
+}
+
+- (UIButton *)primaryButton:(NSString *)title frame:(CGRect)frame action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = frame;
+    b.backgroundColor = JBPrimaryColor();
+    b.layer.cornerRadius = 12;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+#pragma mark - 入口
+
+- (void)buildPanelContent:(NSString *)tab into:(UIView *)content {
+    NSDictionary *meta = @{
+        @"quick":   @[@"快捷输入码", @"打码自动展开，也可点选上屏 · 在设置里编辑"],
+        @"code":    @[@"验证码 / 取件码", @"来自短信与通知 · 点一下填入输入框"],
+        @"ocr":     @[@"复制图片提取文字", @"识别剪贴板里的图片文字"],
+        @"meme":    @[@"大字表情生成", @"一句话变表情图 · 生成后长按粘贴发送"],
+        @"draft":   @[@"草稿保险箱", @"按 App 保存 · 24 小时自动删 · 点一下恢复"],
+        @"typo":    @[@"错别字检查", @"点一下修正"],
+        @"special": @[@"专用小键盘", @"车牌 / 金额 / 日期"],
+        @"doodle":  @[@"手写涂鸦板", @"画完生成图片 · 长按粘贴发送"],
+        @"skin":    @[@"工具条配色", @"改工具条/面板颜色，改不了输入法按键本身"],
+    };
+    self.panelTitle.text = meta[tab][0] ?: tab;
+    self.panelSub.text = meta[tab][1] ?: @"";
+    if ([tab isEqualToString:@"quick"]) [self buildQuick:content];
+    else if ([tab isEqualToString:@"code"]) [self buildCode:content];
+    else if ([tab isEqualToString:@"ocr"]) [self buildOCR:content];
+    else if ([tab isEqualToString:@"meme"]) [self buildMeme:content];
+    else if ([tab isEqualToString:@"draft"]) [self buildDraft:content];
+    else if ([tab isEqualToString:@"typo"]) [self buildTypo:content];
+    else if ([tab isEqualToString:@"special"]) [self buildSpecial:content];
+    else if ([tab isEqualToString:@"doodle"]) [self buildDoodle:content];
+    else if ([tab isEqualToString:@"skin"]) [self buildSkin:content];
+}
+
+#pragma mark - 快捷输入码
+
+- (void)buildQuick:(UIView *)content {
+    NSDictionary *map = [self shortcutMap];
+    NSArray<NSString *> *codes = [map.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    if (!codes.count) {
+        [self emptyLabel:@"还没有快捷输入码\n去 设置 → 季伯键盘 → 快捷输入码 添加" in:content];
+        return;
+    }
+    UIScrollView *sv = [self scrollIn:content];
+    CGFloat w = content.bounds.size.width, colW = (w - 36) / 2.0;
+    CGFloat y = 10;
+    for (NSUInteger i = 0; i < codes.count; i++) {
+        NSString *code = codes[i];
+        NSString *preview = [self expandShortcutValue:map[code]];
+        if (preview.length > 22) preview = [[preview substringToIndex:22] stringByAppendingString:@"…"];
+        CGRect f = CGRectMake(12 + (i % 2) * (colW + 12), y, colW, 52);
+        [sv addSubview:[self cardButton:code sub:preview frame:f
+                                 action:@selector(quickTapped:) data:code]];
+        if (i % 2 == 1) y += 62;
+    }
+    if (codes.count % 2 == 1) y += 62;
+    sv.contentSize = CGSizeMake(w, y + 6);
+}
+
+- (void)quickTapped:(UIButton *)sender {
+    NSString *code = objc_getAssociatedObject(sender, kJBDataKey);
+    NSString *value = [self shortcutMap][code];
+    if (value) [self insertText:[self expandShortcutValue:value]];
+}
+
+#pragma mark - 验证码 / 取件码
+
+- (void)buildCode:(UIView *)content {
+    NSArray<NSDictionary *> *codes = [self validCodes];
+    if (!codes.count) {
+        [self emptyLabel:@"暂无验证码 / 取件码\n短信或通知到了会自动出现在这里（验证码 10 分钟内有效）" in:content];
+        return;
+    }
+    UIScrollView *sv = [self scrollIn:content];
+    CGFloat w = content.bounds.size.width, y = 10;
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"HH:mm";
+    for (NSDictionary *c in codes) {
+        NSString *typeName = [c[@"type"] isEqualToString:@"pickup"] ? @"取件码"
+                           : [c[@"type"] isEqualToString:@"meal"] ? @"取餐码" : @"验证码";
+        NSString *sub = [NSString stringWithFormat:@"%@ · %@ · %@",
+                         typeName, c[@"source"] ?: @"通知",
+                         [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:[c[@"time"] doubleValue]]]];
+        [sv addSubview:[self cardButton:c[@"code"] sub:sub
+                                  frame:CGRectMake(12, y, w - 24, 56)
+                                 action:@selector(codeTapped:) data:c[@"code"]]];
+        y += 66;
+    }
+    UIButton *clear = [self cardButton:@"清空记录" sub:nil
+                                 frame:CGRectMake(12, y, w - 24, 44)
+                                action:@selector(codeClear:) data:nil];
+    [sv addSubview:clear];
+    sv.contentSize = CGSizeMake(w, y + 54);
+}
+
+- (void)codeTapped:(UIButton *)sender {
+    NSString *code = objc_getAssociatedObject(sender, kJBDataKey);
+    if (code) { [self insertText:code]; [self closePanel]; }
+}
+
+- (void)codeClear:(UIButton *)sender {
+    JBWriteJSON(@"codes.json", @[]);
+    [self toggleTab:@"code"]; [self toggleTab:@"code"];
+}
+
+#pragma mark - 图片取字 OCR
+
+- (void)buildOCR:(UIView *)content {
+    CGFloat w = content.bounds.size.width;
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 10, w - 24, 104)];
+    tv.editable = NO;
+    tv.font = [UIFont systemFontOfSize:14];
+    tv.textColor = JBTextColor(content);
+    tv.backgroundColor = JBCardBG(content);
+    tv.layer.cornerRadius = 12;
+    tv.text = gOCRResult.length ? gOCRResult
+        : @"先复制一张带文字的图片（截图/照片长按复制），再点下面识别。";
+    tv.tag = 501;
+    [content addSubview:tv];
+    CGFloat bw = (w - 48) / 3.0;
+    [content addSubview:[self primaryButton:@"识别剪贴板图片"
+                                      frame:CGRectMake(12, 126, bw, 42)
+                                     action:@selector(ocrRecognize:)]];
+    [content addSubview:[self cardButton:@"上屏" sub:nil
+                                   frame:CGRectMake(24 + bw, 126, bw, 42)
+                                  action:@selector(ocrInsert:) data:nil]];
+    [content addSubview:[self cardButton:@"复制文字" sub:nil
+                                   frame:CGRectMake(36 + bw * 2, 126, bw, 42)
+                                  action:@selector(ocrCopy:) data:nil]];
+}
+
+- (void)ocrRecognize:(UIButton *)sender {
+    UIImage *img = [UIPasteboard generalPasteboard].image;
+    UITextView *tv = [self.panelContent viewWithTag:501];
+    if (!img || !img.CGImage) {
+        tv.text = @"剪贴板里没有图片。先去复制一张截图或照片，再回来点识别。";
+        return;
+    }
+    tv.text = @"识别中…";
+    VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc]
+        initWithCompletionHandler:^(VNRequest *request, NSError *error) {
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            for (VNRecognizedTextObservation *obs in request.results) {
+                NSString *s = [obs topCandidates:1].firstObject.string;
+                if (s.length) [lines addObject:s];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gOCRResult = [lines componentsJoinedByString:@"\n"];
+                UITextView *t = [self.panelContent viewWithTag:501];
+                t.text = gOCRResult.length ? gOCRResult : @"没识别到文字，换一张清晰点的图试试。";
+                JBLog(@"OCR 完成 lines=%lu", (unsigned long)lines.count);
+            });
+        }];
+    req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    // revision 3 是 iOS 16 才有的常量，iOS 15 上只能用 2（这里只用来查支持的语种）。
+    // 不用 @available：它会引入 ___isOSVersionAtLeast，Linux 工具链链接不到。
+    NSInteger osMajor = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    NSUInteger rev = (osMajor >= 16) ? 3 : 2;
+    NSArray<NSString *> *supported = [VNRecognizeTextRequest
+        supportedRecognitionLanguagesForTextRecognitionLevel:VNRequestTextRecognitionLevelAccurate
+                                                    revision:rev error:nil];
+    NSMutableArray<NSString *> *langs = [NSMutableArray array];
+    for (NSString *l in @[@"zh-Hans", @"en-US"])
+        if (!supported.count || [supported containsObject:l]) [langs addObject:l];
+    req.recognitionLanguages = langs.count ? langs : @[@"en-US"];
+    req.usesLanguageCorrection = YES;
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc]
+        initWithCGImage:img.CGImage options:@{}];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *err = nil;
+        [handler performRequests:@[req] error:&err];
+        if (err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UITextView *t = [self.panelContent viewWithTag:501];
+                t.text = [NSString stringWithFormat:@"识别失败：%@", err.localizedDescription];
+            });
+            JBLog(@"OCR 失败: %@", err);
+        }
+    });
+}
+
+- (void)ocrInsert:(UIButton *)sender {
+    if (gOCRResult.length) { [self insertText:gOCRResult]; [self closePanel]; }
+    else [self showToast:@"先识别图片"];
+}
+
+- (void)ocrCopy:(UIButton *)sender {
+    if (gOCRResult.length) {
+        [UIPasteboard generalPasteboard].string = gOCRResult;
+        [self showToast:@"已复制文字"];
+    } else [self showToast:@"先识别图片"];
+}
+
+#pragma mark - 大字表情
+
+- (NSString *)lastSentence {
+    NSString *ctx = [self proxy].documentContextBeforeInput ?: @"";
+    NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@"。！？!?\n"];
+    NSArray<NSString *> *parts = [ctx componentsSeparatedByCharactersInSet:seps];
+    for (NSString *p in [parts reverseObjectEnumerator]) {
+        NSString *t = [p stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (t.length) return t.length > 30 ? [t substringFromIndex:t.length - 30] : t;
+    }
+    return @"这设计可以";
+}
+
+- (void)buildMeme:(UIView *)content {
+    CGFloat w = content.bounds.size.width;
+    // 用标签不用输入框：键盘扩展里子输入框抢焦点会把键盘搞乱。
+    // 文字取输入框最后一句，想改就先在输入框打好再打开面板。
+    UILabel *tf = [[UILabel alloc] initWithFrame:CGRectMake(12, 10, w - 24, 44)];
+    tf.text = [self lastSentence];
+    tf.font = [UIFont boldSystemFontOfSize:16];
+    tf.textAlignment = NSTextAlignmentCenter;
+    tf.textColor = JBTextColor(content);
+    tf.backgroundColor = JBCardBG(content);
+    tf.layer.cornerRadius = 12;
+    tf.layer.masksToBounds = YES;
+    tf.tag = 601;
+    [content addSubview:tf];
+    NSArray<NSString *> *styles = @[@"蓝紫渐变", @"橙色纯色", @"深空灰"];
+    CGFloat bw = (w - 48) / 3.0;
+    for (NSUInteger i = 0; i < styles.count; i++) {
+        UIButton *b = [self cardButton:styles[i] sub:(gMemeStyle == (NSInteger)i ? @"已选" : nil)
+                                 frame:CGRectMake(12 + i * (bw + 12), 66, bw, 48)
+                                action:@selector(memeStyleTapped:) data:@(i)];
+        [content addSubview:b];
+    }
+    [content addSubview:[self primaryButton:@"生成到剪贴板"
+                                      frame:CGRectMake(12, 126, w - 24, 42)
+                                     action:@selector(memeGenerate:)]];
+}
+
+- (void)memeStyleTapped:(UIButton *)sender {
+    gMemeStyle = [objc_getAssociatedObject(sender, kJBDataKey) integerValue];
+    [self toggleTab:@"meme"]; [self toggleTab:@"meme"];
+}
+
+- (void)memeGenerate:(UIButton *)sender {
+    UILabel *tf = [self.panelContent viewWithTag:601];
+    NSString *text = tf.text.length ? tf.text : @"季伯键盘";
+    CGSize size = CGSizeMake(900, 900);
+    UIGraphicsBeginImageContextWithOptions(size, YES, 1.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (gMemeStyle == 0) {
+        CAGradientLayer *g = JBGradientLayer(CGRectMake(0, 0, size.width, size.height), NO);
+        [g renderInContext:ctx];
+    } else if (gMemeStyle == 1) {
+        [JBAccentColor() setFill];
+        UIRectFill(CGRectMake(0, 0, size.width, size.height));
+    } else {
+        [[UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:1] setFill];
+        UIRectFill(CGRectMake(0, 0, size.width, size.height));
+    }
+    // 字号自适应：越短越大
+    CGFloat fontSize = text.length <= 4 ? 220 : text.length <= 8 ? 160 :
+                       text.length <= 14 ? 110 : 76;
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.alignment = NSTextAlignmentCenter;
+    ps.lineSpacing = 16;
+    NSDictionary *attrs = @{NSFontAttributeName: [UIFont boldSystemFontOfSize:fontSize],
+                            NSForegroundColorAttributeName: [UIColor whiteColor],
+                            NSParagraphStyleAttributeName: ps};
+    CGRect rect = CGRectInset(CGRectMake(0, 0, size.width, size.height), 60, 60);
+    CGSize textSize = [text boundingRectWithSize:rect.size
+                                         options:NSStringDrawingUsesLineFragmentOrigin
+                                      attributes:attrs context:nil].size;
+    CGRect drawRect = CGRectMake(rect.origin.x, (size.height - textSize.height) / 2.0,
+                                 rect.size.width, textSize.height);
+    [text drawInRect:drawRect withAttributes:attrs];
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    if (img) {
+        [UIPasteboard generalPasteboard].image = img;
+        [self showToast:@"已生成，长按输入框粘贴发送"];
+        JBLog(@"大字表情已生成 style=%ld len=%lu", (long)gMemeStyle, (unsigned long)text.length);
+    }
+}
+
+#pragma mark - 草稿保险箱
+
+- (NSString *)friendlyAppName:(NSString *)bundleId {
+    NSDictionary *known = @{
+        @"com.tencent.xin": @"微信", @"com.tencent.mqq": @"QQ",
+        @"com.ss.iphone.ugc.Aweme": @"抖音", @"com.xingin.discover": @"小红书",
+        @"com.apple.mobilesafari": @"Safari", @"com.apple.MobileSMS": @"信息",
+        @"com.taobao.taobao4iphone": @"淘宝", @"unknown": @"未知应用",
+    };
+    return known[bundleId] ?: bundleId;
+}
+
+- (void)buildDraft:(UIView *)content {
+    NSArray<NSDictionary *> *drafts = [self validDrafts];
+    if (!drafts.count) {
+        [self emptyLabel:@"暂无草稿\n打字时会自动保存没发出去的内容，回来点一下恢复" in:content];
+        return;
+    }
+    UIScrollView *sv = [self scrollIn:content];
+    CGFloat w = content.bounds.size.width, y = 10;
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm";
+    for (NSDictionary *d in drafts) {
+        NSString *preview = d[@"text"];
+        if (preview.length > 40) preview = [[preview substringToIndex:40] stringByAppendingString:@"…"];
+        NSString *title = [NSString stringWithFormat:@"%@ · %@",
+                           [self friendlyAppName:d[@"app"]],
+                           [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:[d[@"time"] doubleValue]]]];
+        [sv addSubview:[self cardButton:title sub:preview
+                                  frame:CGRectMake(12, y, w - 92, 56)
+                                 action:@selector(draftTapped:) data:d]];
+        [sv addSubview:[self cardButton:@"删除" sub:nil
+                                  frame:CGRectMake(w - 72, y, 60, 56)
+                                 action:@selector(draftDelete:) data:d[@"app"]]];
+        y += 66;
+    }
+    sv.contentSize = CGSizeMake(w, y + 6);
+}
+
+- (void)draftTapped:(UIButton *)sender {
+    NSDictionary *d = objc_getAssociatedObject(sender, kJBDataKey);
+    if ([d[@"text"] length]) { [self insertText:d[@"text"]]; [self closePanel]; }
+}
+
+- (void)draftDelete:(UIButton *)sender {
+    NSString *app = objc_getAssociatedObject(sender, kJBDataKey);
+    NSMutableDictionary *drafts = [JBReadJSON(@"drafts.json") mutableCopy] ?: [NSMutableDictionary dictionary];
+    [drafts removeObjectForKey:app];
+    JBWriteJSON(@"drafts.json", drafts);
+    [self toggleTab:@"draft"]; [self toggleTab:@"draft"];
+}
+
+#pragma mark - 错别字
+
+- (void)buildTypo:(UIView *)content {
+    NSArray<NSDictionary *> *list = [self typoSuggestions];
+    if (!list.count) {
+        [self emptyLabel:@"没查出错别字\n的地得 / 在再 / 做作 / 帐账这类会提示在这里" in:content];
+        return;
+    }
+    UIScrollView *sv = [self scrollIn:content];
+    CGFloat w = content.bounds.size.width, y = 10;
+    for (NSDictionary *s in list) {
+        NSString *title = [NSString stringWithFormat:@"%@  →  %@", s[@"wrong"], s[@"right"]];
+        [sv addSubview:[self cardButton:title sub:@"点一下修正"
+                                  frame:CGRectMake(12, y, w - 24, 52)
+                                 action:@selector(typoTapped:) data:s]];
+        y += 62;
+    }
+    sv.contentSize = CGSizeMake(w, y + 6);
+}
+
+- (void)typoTapped:(UIButton *)sender {
+    NSDictionary *s = objc_getAssociatedObject(sender, kJBDataKey);
+    if (s) [self applyTypoFix:s];
+}
+
+#pragma mark - 专用小键盘
+
+- (void)buildSpecial:(UIView *)content {
+    CGFloat w = content.bounds.size.width;
+    UISegmentedControl *seg = [[UISegmentedControl alloc]
+        initWithItems:@[@"车牌", @"金额", @"日期"]];
+    seg.frame = CGRectMake(12, 8, w - 24, 34);
+    seg.selectedSegmentIndex = gSpecialMode;
+    [seg addTarget:self action:@selector(specialModeChanged:)
+  forControlEvents:UIControlEventValueChanged];
+    [content addSubview:seg];
+
+    NSArray<NSString *> *keys;
+    NSInteger cols;
+    if (gSpecialMode == 0) {
+        keys = @[@"京",@"津",@"沪",@"渝",@"冀",@"豫",@"云",@"辽",@"黑",@"湘",
+                 @"皖",@"鲁",@"新",@"苏",@"浙",@"赣",@"鄂",@"桂",@"甘",@"晋",
+                 @"蒙",@"陕",@"吉",@"闽",@"贵",@"粤",@"青",@"藏",@"川",@"宁",@"琼",
+                 @"A",@"B",@"C",@"D",@"E",@"F",@"G",@"H",@"J",@"K",
+                 @"L",@"M",@"N",@"P",@"Q",@"R",@"S",@"T",@"U",@"V",
+                 @"W",@"X",@"Y",@"Z",@"0",@"1",@"2",@"3",@"4",@"5",
+                 @"6",@"7",@"8",@"9",@"·",@"新能源",@"删除",@"关闭"];
+        cols = 8;
+    } else if (gSpecialMode == 1) {
+        keys = @[@"1",@"2",@"3",@"¥",@"万",
+                 @"4",@"5",@"6",@"千",@"元",
+                 @"7",@"8",@"9",@"百",@"角",
+                 @".",@"0",@"00",@"整",@"删除"];
+        cols = 5;
+    } else {
+        keys = @[@"1",@"2",@"3",@"4",@"5",@"6",@"7",
+                 @"8",@"9",@"0",@"-",@"/",@":",@"年",
+                 @"月",@"日",@"时",@"分",@"今天",@"明天",@"现在",
+                 @"删除",@"关闭"];
+        cols = 7;
+    }
+    UIScrollView *sv = [[UIScrollView alloc]
+        initWithFrame:CGRectMake(0, 50, w, content.bounds.size.height - 50)];
+    sv.showsVerticalScrollIndicator = NO;
+    [content addSubview:sv];
+    CGFloat gap = 6, kw = (w - 24 - gap * (cols - 1)) / cols, kh = 40;
+    CGFloat y = 4;
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        CGRect f = CGRectMake(12 + (i % cols) * (kw + gap), y, kw, kh);
+        UIButton *b = [self cardButton:keys[i] sub:nil frame:f
+                                action:@selector(specialKeyTapped:) data:keys[i]];
+        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+        b.contentEdgeInsets = UIEdgeInsetsZero;
+        b.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b.titleLabel.minimumScaleFactor = 0.6;
+        [sv addSubview:b];
+        if (i % cols == (NSUInteger)cols - 1) y += kh + gap;
+    }
+    if (keys.count % cols) y += kh + gap;
+    sv.contentSize = CGSizeMake(w, y + 8);
+}
+
+- (void)specialModeChanged:(UISegmentedControl *)seg {
+    gSpecialMode = seg.selectedSegmentIndex;
+    [self toggleTab:@"special"]; [self toggleTab:@"special"];
+}
+
+- (void)specialKeyTapped:(UIButton *)sender {
+    NSString *key = objc_getAssociatedObject(sender, kJBDataKey);
+    if ([key isEqualToString:@"删除"]) {
+        @try { [[self proxy] deleteBackward]; } @catch (id e) {}
+        return;
+    }
+    if ([key isEqualToString:@"关闭"]) { [self closePanel]; return; }
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    if ([key isEqualToString:@"今天"] || [key isEqualToString:@"明天"]) {
+        df.dateFormat = @"yyyy年M月d日";
+        NSDate *d = [NSDate dateWithTimeIntervalSinceNow:
+                     [key isEqualToString:@"明天"] ? 86400 : 0];
+        [self insertText:[df stringFromDate:d]];
+        return;
+    }
+    if ([key isEqualToString:@"现在"]) {
+        df.dateFormat = @"HH:mm";
+        [self insertText:[df stringFromDate:[NSDate date]]];
+        return;
+    }
+    [self insertText:key];
+}
+
+#pragma mark - 手写涂鸦
+
+- (void)buildDoodle:(UIView *)content {
+    CGFloat w = content.bounds.size.width;
+    gDoodle = [[JBDoodleView alloc] initWithFrame:CGRectMake(12, 8, w - 24, 104)];
+    [content addSubview:gDoodle];
+    NSArray<UIColor *> *colors = @[JBPrimaryColor(), JBAccentColor(),
+        [UIColor colorWithRed:0.13 green:0.63 blue:0.44 alpha:1],
+        [UIColor colorWithRed:1 green:0.35 blue:0.30 alpha:1],
+        [UIColor blackColor]];
+    CGFloat x = 12;
+    for (UIColor *c in colors) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(x, 122, 30, 30);
+        b.backgroundColor = c;
+        b.layer.cornerRadius = 15;
+        b.layer.borderWidth = 2;
+        b.layer.borderColor = [UIColor colorWithWhite:0.85 alpha:1].CGColor;
+        objc_setAssociatedObject(b, kJBDataKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [b addTarget:self action:@selector(doodleColor:) forControlEvents:UIControlEventTouchUpInside];
+        [content addSubview:b];
+        x += 40;
+    }
+    CGFloat bw = (w - x - 36) / 3.0;
+    [content addSubview:[self cardButton:@"撤销" sub:nil
+                                   frame:CGRectMake(x + 4, 118, bw, 38)
+                                  action:@selector(doodleUndo:) data:nil]];
+    [content addSubview:[self cardButton:@"清空" sub:nil
+                                   frame:CGRectMake(x + 12 + bw, 118, bw, 38)
+                                  action:@selector(doodleClear:) data:nil]];
+    [content addSubview:[self primaryButton:@"生成"
+                                      frame:CGRectMake(x + 20 + bw * 2, 118, bw, 38)
+                                     action:@selector(doodleExport:)]];
+}
+
+- (void)doodleColor:(UIButton *)sender {
+    gDoodle.strokeColor = objc_getAssociatedObject(sender, kJBDataKey);
+}
+- (void)doodleUndo:(UIButton *)sender { [gDoodle undoStroke]; }
+- (void)doodleClear:(UIButton *)sender { [gDoodle clearAll]; }
+- (void)doodleExport:(UIButton *)sender {
+    UIImage *img = [gDoodle exportImage];
+    if (!img) { [self showToast:@"先画点什么"]; return; }
+    [UIPasteboard generalPasteboard].image = img;
+    [self showToast:@"已生成，长按输入框粘贴发送"];
+}
+
+#pragma mark - 皮肤美化面板
+
+- (void)buildSkin:(UIView *)content {
+    CGFloat w = content.bounds.size.width;
+    NSArray<NSString *> *styles = @[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"];
+    NSArray<NSArray<UIColor *> *> *grads = @[
+        @[JBPrimaryColor(), JBAccentColor()],
+        @[[UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:1],
+          [UIColor colorWithWhite:0.35 alpha:1]],
+        @[[UIColor colorWithRed:0.10 green:0.76 blue:0.65 alpha:1],
+          [UIColor colorWithRed:0.18 green:0.48 blue:1.00 alpha:1]],
+        @[[UIColor colorWithRed:1 green:0.85 blue:0.91 alpha:1],
+          [UIColor whiteColor]],
+        @[[UIColor colorWithRed:1 green:0.54 blue:0.24 alpha:1],
+          [UIColor colorWithRed:1 green:0.31 blue:0.31 alpha:1]],
+    ];
+    NSInteger cur = (NSInteger)JBDoublePref(@"skinStyle", 0);
+    CGFloat sw = (w - 72) / 5.0;
+    for (NSUInteger i = 0; i < styles.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(12 + i * (sw + 12), 10, sw, 46);
+        CAGradientLayer *g = [CAGradientLayer layer];
+        g.frame = b.bounds;
+        g.colors = @[(id)grads[i][0].CGColor, (id)grads[i][1].CGColor];
+        g.startPoint = CGPointMake(0, 0); g.endPoint = CGPointMake(1, 1);
+        g.cornerRadius = 12;
+        [b.layer insertSublayer:g atIndex:0];
+        b.layer.cornerRadius = 12;
+        b.layer.masksToBounds = YES;
+        b.layer.borderWidth = (cur == (NSInteger)i) ? 3 : 0;
+        b.layer.borderColor = JBAccentColor().CGColor;
+        [b setTitle:styles[i] forState:UIControlStateNormal];
+        [b setTitleColor:(i == 3 ? [UIColor darkGrayColor] : [UIColor whiteColor])
+                forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        objc_setAssociatedObject(b, kJBDataKey, @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [b addTarget:self action:@selector(skinStyleTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [content addSubview:b];
+    }
+    [self skinSlider:content y:70 title:@"面板圆角" key:@"skinCornerRadius"
+                 min:0 max:20 value:JBDoublePref(@"skinCornerRadius", 12)];
+    [self skinSlider:content y:112 title:@"工具条透明度" key:@"skinOpacity"
+                 min:0.3 max:1.0 value:JBDoublePref(@"skinOpacity", 0.92)];
+    [self skinSlider:content y:154 title:@"字体大小" key:@"skinFontScale"
+                 min:0.8 max:1.4 value:JBDoublePref(@"skinFontScale", 1.0)];
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(12, 192, w - 24, 18)];
+    hint.font = [UIFont systemFontOfSize:11];
+    hint.textColor = [UIColor grayColor];
+    NSString *bg = JBStringPref(@"skinBgImagePath");
+    hint.text = bg.length ? [NSString stringWithFormat:@"背景图：%@", bg]
+                          : @"自定义背景图：在设置→季伯键盘→美化 里填图片路径";
+    [content addSubview:hint];
+}
+
+- (void)skinSlider:(UIView *)content y:(CGFloat)y title:(NSString *)title
+               key:(NSString *)key min:(double)min max:(double)max value:(double)value {
+    CGFloat w = content.bounds.size.width;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(12, y, 90, 20)];
+    l.text = title;
+    l.font = [UIFont systemFontOfSize:12.5];
+    l.textColor = JBTextColor(content);
+    [content addSubview:l];
+    UISlider *s = [[UISlider alloc] initWithFrame:CGRectMake(104, y, w - 116, 20)];
+    s.minimumValue = min; s.maximumValue = max; s.value = value;
+    s.minimumTrackTintColor = JBPrimaryColor();
+    objc_setAssociatedObject(s, kJBDataKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [s addTarget:self action:@selector(skinSliderChanged:)
+        forControlEvents:UIControlEventValueChanged];
+    [content addSubview:s];
+}
+
+- (void)skinStyleTapped:(UIButton *)sender {
+    JBWritePref(@"skinStyle", objc_getAssociatedObject(sender, kJBDataKey));
+    [self applySkin];
+    [self toggleTab:@"skin"]; [self toggleTab:@"skin"];
+}
+
+- (void)skinSliderChanged:(UISlider *)sender {
+    NSString *key = objc_getAssociatedObject(sender, kJBDataKey);
+    JBWritePref(key, @(sender.value));
+    [self applySkin];
+}
+
+@end

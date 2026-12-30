@@ -1,0 +1,70 @@
+name: Build JiBoKeyboard
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos (roothide fork)
+        run: |
+          brew install ldid dpkg
+          git clone --recursive https://github.com/roothide/theos.git $HOME/theos
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+
+      - name: Build rootless
+        run: |
+          make clean package THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DEBUG=0
+          mkdir -p out-rootless
+          cp packages/*.deb out-rootless/
+          VER=$(grep '^Version:' control | awk '{print $2}')
+          mv out-rootless/*.deb "out-rootless/JiBoKeyboard-${VER}-test-rootless.deb"
+
+      - name: Build roothide
+        run: |
+          make clean package THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_DEBUG=0
+          mkdir -p out-roothide
+          cp packages/*.deb out-roothide/
+          VER=$(grep '^Version:' control | awk '{print $2}')
+          mv out-roothide/*.deb "out-roothide/JiBoKeyboard-${VER}-test-roothide.deb"
+
+      - name: Check arm64e slices
+        run: |
+          fail=0
+          for deb in out-rootless/*.deb out-roothide/*.deb; do
+            echo "== $deb"
+            rm -rf /tmp/debx && mkdir -p /tmp/debx
+            dpkg-deb -x "$deb" /tmp/debx
+            for bin in $(find /tmp/debx -type f \( -name '*.dylib' -o -name 'JiBoKeyboardPrefs' \)); do
+              info=$(lipo -info "$bin" 2>/dev/null || echo "not-macho")
+              echo "$bin -> $info"
+              case "$info" in
+                *arm64e*) ;;
+                *) echo "::error::$bin 缺少 arm64e 切片"; fail=1 ;;
+              esac
+            done
+          done
+          exit $fail
+
+      - name: Show package metadata
+        run: |
+          for deb in out-rootless/*.deb out-roothide/*.deb; do
+            echo "== $deb"
+            dpkg-deb -f "$deb" Package Version Architecture Depends
+            ls -l "$deb"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JiBoKeyboard-rootless
+          path: out-rootless/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JiBoKeyboard-roothide
+          path: out-roothide/*.deb
