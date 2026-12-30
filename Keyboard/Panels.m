@@ -650,7 +650,9 @@ static void JBWritePref(NSString *key, id value) {
 - (void)skinStyleTapped:(UIButton *)sender {
     JBWritePref(@"skinStyle", objc_getAssociatedObject(sender, kJBDataKey));
     [self applySkin];
-    [self toggleTab:@"skin"]; [self toggleTab:@"skin"];
+    // 就地重画：以前是 toggle 两次（关→开），面板会闪一下；
+    // 而且 JBWritePref 会发偏好变更通知，重载逻辑会把整块面板拆掉。
+    [self rebuildPanelContent];
 }
 
 - (void)skinSliderChanged:(UISlider *)sender {

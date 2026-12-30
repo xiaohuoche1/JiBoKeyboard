@@ -40,6 +40,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)showToast:(NSString *)text;
 - (void)toggleTab:(NSString *)tab;
 - (void)closePanel;
+- (void)rebuildPanelContent;   // 面板开着就地重画内容（调美化参数时用，不开关面板）
 - (void)refreshChipStyles;
 
 // 数据（Panels.m 用）

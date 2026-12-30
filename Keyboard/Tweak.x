@@ -9,7 +9,7 @@
 // 文字上屏走当前第一响应者的 UITextInput 通道。
 
 static const CGFloat kToolbarH = 42.0;
-static const CGFloat kPanelH = 260.0;
+static const CGFloat kPanelH = 300.0;
 
 static NSArray<NSDictionary *> *JBTabs(void) {
     return @[
@@ -29,7 +29,7 @@ static NSArray<NSDictionary *> *JBTabs(void) {
 
 @interface JBKeyboardManager ()
 @property (nonatomic, strong) UIScrollView *barScroll;
-@property (nonatomic, strong) UILabel *petFace;
+@property (nonatomic, strong) UIImageView *petFace;
 @property (nonatomic, strong) UILabel *petLabel;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIButton *> *chips;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UILabel *> *badges;
@@ -61,13 +61,18 @@ static NSArray<NSDictionary *> *JBTabs(void) {
 // 面板浮层：宿主 accessory 容器高度被系统固定，面板放容器里会溢出到键盘窗口后面
 // （真机 0.3.1 现象：工具条可见、点开面板全被键盘盖住），所以面板单独挂一层窗口。
 @property (nonatomic, strong, nullable) UIWindow *panelWindow;
-@property (nonatomic, strong, nullable) UIView *panelBackdrop;
 - (void)attachToHostWithKeyboardFrame:(CGRect)kbFrame;
 - (void)buildToolbar;
 - (void)startTimer;
 - (void)saveDraftIfNeeded:(BOOL)force;
 - (void)saveStats;
 - (void)scheduleReloadInputViews;
+- (void)bouncePet;
+- (void)petTapped;
+- (void)layoutPanelOverlay;
+- (void)showPanelOverlay;
+- (UIWindow *)ensurePanelWindow;
+@property (nonatomic, copy, nullable) NSString *lastSkinSig;
 - (NSArray<NSDictionary *> *)scanTypos:(NSString *)ctx;
 @end
 
@@ -209,6 +214,48 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         [[JBKeyboardManager shared] layoutAccessory];
 }
 @end
+
+// 季伯小宠物：矢量画的小外星人（绿脑袋 + 触角 + 大眼），
+// 不依赖图片资源，也不用 CGPathAddRoundedRect 这种会被断言卡住的调用。
+static UIImage *JBPetImage(BOOL excited) {
+    CGFloat s = 32.0;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        UIColor *skin = excited ? [UIColor colorWithRed:0.98 green:0.62 blue:0.28 alpha:1]
+                                : [UIColor colorWithRed:0.40 green:0.86 blue:0.52 alpha:1];
+        UIColor *deep = excited ? [UIColor colorWithRed:0.72 green:0.36 blue:0.10 alpha:1]
+                                : [UIColor colorWithRed:0.18 green:0.55 blue:0.28 alpha:1];
+        // 两根触角
+        [deep setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(5, 1, 7, 7)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(20, 1, 7, 7)] fill];
+        // 脑袋
+        [skin setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(2, 5, 28, 25)] fill];
+        // 眼睛
+        [[UIColor colorWithWhite:0.08 alpha:1] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(9, 12, 6, 8)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(17, 12, 6, 8)] fill];
+        // 眼神高光
+        [[UIColor colorWithWhite:1 alpha:0.95] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(10.5, 13.2, 2.4, 3)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(18.5, 13.2, 2.4, 3)] fill];
+        // 嘴：平时一条弧，兴奋时张开的小嘴
+        [deep setFill];
+        if (excited) {
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(13, 22, 6, 5)] fill];
+        } else {
+            UIBezierPath *mouth = [UIBezierPath bezierPath];
+            [mouth moveToPoint:CGPointMake(13.5, 24)];
+            [mouth addQuadCurveToPoint:CGPointMake(18.5, 24) controlPoint:CGPointMake(16, 26.5)];
+            mouth.lineWidth = 1.8;
+            mouth.lineCapStyle = kCGLineCapRound;
+            [deep setStroke];
+            [mouth stroke];
+        }
+    }];
+}
 
 // 面板浮层窗口的根视图：空白处必须返回 nil，触摸才会落回下面的
 // 工具条/键盘窗口，否则整块屏幕都被浮层吃掉。
@@ -509,9 +556,18 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             if (!JBBoolPref(@"enabled", YES)) { [self detach]; return; }
+            // 面板正在用（比如在美化里拖滑块，每一下都会发偏好变更通知）：
+            // 绝对不能拆面板，否则看起来就是「一调参数面板就没了」。只重刷皮肤。
+            if (self.openTab) {
+                self.lastSkinSig = nil;
+                [self applySkin];
+                [self refreshChipStyles];
+                return;
+            }
             // 功能开关可能变了：拆掉工具条/面板重建，再让系统重新要 accessory
             self.openTab = nil;
-            [self.panel removeFromSuperview]; self.panel = nil;
+            if (self.panel) { self.panel.hidden = YES; [self.panel removeFromSuperview]; self.panel = nil; }
+            self.panelWindow.hidden = YES;   // 浮层跟着一起收，不然重建后面板会残留在屏幕上
             [self.toolbar removeFromSuperview]; self.toolbar = nil;
             [self.chips removeAllObjects];
             [self.badges removeAllObjects];
@@ -567,16 +623,14 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     CGFloat x = 8;
     // 小宠物：头像 + 等级/今日字数
     if (JBBoolPref(@"featPet", YES)) {
-        self.petFace = [[UILabel alloc] initWithFrame:CGRectMake(x, 7, 28, 28)];
-        self.petFace.text = @"季";
-        self.petFace.font = [UIFont boldSystemFontOfSize:14];
-        self.petFace.textColor = [UIColor whiteColor];
-        self.petFace.textAlignment = NSTextAlignmentCenter;
-        self.petFace.backgroundColor = JBAccentColor();
-        self.petFace.layer.cornerRadius = 14;
-        self.petFace.layer.masksToBounds = YES;
+        self.petFace = [[UIImageView alloc] initWithFrame:CGRectMake(x, 5, 32, 32)];
+        self.petFace.image = JBPetImage(NO);
+        self.petFace.contentMode = UIViewContentModeScaleAspectFit;
+        self.petFace.userInteractionEnabled = YES;
+        [self.petFace addGestureRecognizer:[[UITapGestureRecognizer alloc]
+            initWithTarget:self action:@selector(petTapped)]];
         [scroll addSubview:self.petFace];
-        x += 34;
+        x += 38;
         self.petLabel = [[UILabel alloc] initWithFrame:CGRectMake(x, 4, 76, 34)];
         self.petLabel.numberOfLines = 2;
         self.petLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
@@ -698,11 +752,26 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     }
 }
 
+// 面板开着就地重画内容：只清 panelContent 再重填，窗口不藏不显，不会闪。
+- (void)rebuildPanelContent {
+    @try {
+        if (!self.openTab || !self.panel || !self.panelContent) return;
+        CGFloat w = UIScreen.mainScreen.bounds.size.width;
+        for (UIView *v in [self.panelContent.subviews copy]) [v removeFromSuperview];
+        self.panelContent.frame = CGRectMake(0, 44, w, kPanelH - 44);
+        [self buildPanelContent:self.openTab into:self.panelContent];
+        if (self.hostMode) [self layoutBars];
+        else [self layoutPanelOverlay];
+        [self refreshChipStyles];
+        JBLogForce(@"panel rebuild tab=%@", self.openTab);
+    } @catch (id e) { JBLogForce(@"rebuildPanelContent 异常: %@", e); }
+}
+
 - (void)closePanel {
     BOOL wasOpen = self.openTab != nil;
     self.openTab = nil;
+    self.panel.hidden = YES;
     [self.panel removeFromSuperview];
-    [self.panelBackdrop removeFromSuperview];
     self.panelWindow.hidden = YES;
     [self refreshChipStyles];
     if (wasOpen) JBLogForce(@"panel close");
@@ -745,55 +814,40 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     @try {
         UIWindow *w = [self ensurePanelWindow];
         if (!w) { JBLogForce(@"面板浮层：没拿到 windowScene"); return; }
-        UIView *root = w.rootViewController.view;
-        root.frame = w.bounds;                       // 必须显式铺满，否则子视图没落点
-        if (!self.panelBackdrop) {
-            UIControl *bd = [[UIControl alloc] init];
-            bd.backgroundColor = [UIColor colorWithWhite:0 alpha:0.18];
-            bd.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [bd addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
-            self.panelBackdrop = bd;
-        }
-        if (self.panelBackdrop.superview != root) [root addSubview:self.panelBackdrop];
-        if (self.panel.superview != root) [root addSubview:self.panel];
-        [root bringSubviewToFront:self.panel];
-        w.hidden = NO;
+        self.panel.hidden = NO;
+        if (self.panel.superview != w.rootViewController.view)
+            [w.rootViewController.view addSubview:self.panel];
         [self layoutPanelOverlay];
+        w.hidden = NO;
     } @catch (id e) { JBLogForce(@"showPanelOverlay 异常: %@", e); }
 }
-
 - (void)layoutPanelOverlay {
     @try {
         UIWindow *w = self.panelWindow;
-        if (!w || w.hidden || !self.panel) return;
-        UIView *root = w.rootViewController.view;
-        root.frame = w.bounds;
-        CGFloat wd = root.bounds.size.width;
-        if (wd <= 0) wd = UIScreen.mainScreen.bounds.size.width;
-        CGFloat hgt = root.bounds.size.height;
+        if (!w || !self.panel) return;
+        CGFloat wd = UIScreen.mainScreen.bounds.size.width;
+        CGFloat scrH = UIScreen.mainScreen.bounds.size.height;
 
-        // 键盘顶边（屏幕坐标）换算到浮层窗口坐标
+        // 键盘顶边（屏幕坐标）；面板底部离工具条留 10pt，不贴着工具条
         CGFloat kbY = self.keyboardFrame.origin.y;
-        if (kbY <= 0 || kbY >= hgt) kbY = hgt - 291;
-        CGFloat kbTopInWindow = kbY - w.frame.origin.y;
+        if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
+        CGFloat y = kbY - kToolbarH - 10.0 - kPanelH;
+        if (y < 44) y = 44;                     // 不顶到状态栏/刘海
+        CGRect pf = CGRectMake(0, y, wd, kPanelH);
 
-        // 面板压在工具条上方：工具条还留在 accessory 里，留着让它继续可点
-        CGFloat y = kbTopInWindow - kToolbarH - kPanelH;
-        if (y < 0) y = 0;
-        self.panel.frame = CGRectMake(0, y, wd, kPanelH);
+        // 关键：浮层窗口只占面板那一块。工具条/键盘/App 上的触摸天然落到下层窗口，
+        // 所以同一个标签能直接再点一次收起（整屏浮层会把这一层触摸吃掉）。
+        w.frame = pf;
+        w.rootViewController.view.frame = CGRectMake(0, 0, wd, kPanelH);
+        self.panel.frame = CGRectMake(0, 0, wd, kPanelH);
+        self.panel.hidden = NO;
         self.panel.layer.cornerRadius = 16.0;
         self.panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-        self.panel.autoresizingMask = 0;
         self.panelContent.frame = CGRectMake(0, 44, wd, kPanelH - 44);
         UIButton *close = [self.panel viewWithTag:777];
         close.frame = CGRectMake(wd - 60, 4, 56, 36);
-        // 蒙层只盖面板上方那片，工具条和键盘区域继续把触摸交给原窗口
-        self.panelBackdrop.frame = CGRectMake(0, 0, wd, MAX(0, y));
     } @catch (id e) {}
 }
-
-#pragma mark - 轮询
-
 - (void)startTimer {
     [self.timer invalidate];
     __weak typeof(self) weakSelf = self;
@@ -814,11 +868,22 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         [self countTyping:ctx];
         if (JBBoolPref(@"featShortcut", YES)) [self checkShortcut:ctx];
         if (JBBoolPref(@"featDraft", YES)) [self saveDraftIfNeeded:NO];
-        // 皮肤只作用于季伯工具条/面板自身（系统键盘层改不了输入法按键）
-        if (JBBoolPref(@"featSkin", YES) &&
-            [NSDate date].timeIntervalSince1970 - self.lastSkinAt > 1.2) {
-            self.lastSkinAt = [NSDate date].timeIntervalSince1970;
-            [self applySkin];
+        // 皮肤只作用于季伯工具条/面板自身（系统键盘层改不了输入法按键）。
+        // 只在配色/透明度/圆角/字号/背景图真的变了才重刷：以前每 1.2 秒无条件刷一次，
+        // 会把渐变层和圆角反复重建，看起来就是抽风一样的闪烁。
+        if (JBBoolPref(@"featSkin", YES)) {
+            NSString *sig = [NSString stringWithFormat:@"%d|%.0f|%.2f|%.2f|%@|%d",
+                (int)JBDoublePref(@"skinStyle", 0),
+                JBDoublePref(@"skinCornerRadius", 12),
+                JBDoublePref(@"skinOpacity", 0.92),
+                JBDoublePref(@"skinFontScale", 1.0),
+                JBStringPref(@"skinBgImagePath") ?: @"",
+                (int)[self isDark]];
+            if (![sig isEqualToString:self.lastSkinSig ?: @""]) {
+                self.lastSkinSig = sig;
+                self.lastSkinAt = [NSDate date].timeIntervalSince1970;
+                [self applySkin];
+            }
         }
         // 徽标（读共享文件，限流 1 秒一次）
         if ([NSDate date].timeIntervalSince1970 - self.lastBadgeAt > 1.0) {
@@ -897,6 +962,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             for (NSInteger i = 0; i < MIN(added, 20); i++)
                 [self.typeStamps addObject:@(now)];
             [self saveStats];
+            [self bouncePet];
         }
     } else if (ctx.length < self.lastContext.length) {
         self.combo = 0;
@@ -912,13 +978,37 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.petLabel.text = [NSString stringWithFormat:@"Lv.%@ 连击x%ld\n今日 %@ 字",
                               s[@"level"], (long)combo, s[@"today"]];
         self.petLabel.textColor = JBAccentColor();
-        self.petFace.backgroundColor = [UIColor colorWithRed:1 green:0.35 blue:0.30 alpha:1];
+        if (!self.petFace.highlighted) {
+            self.petFace.highlighted = YES;
+            self.petFace.image = JBPetImage(YES);
+        }
     } else {
         self.petLabel.text = [NSString stringWithFormat:@"Lv.%@\n今日 %@ 字", s[@"level"], s[@"today"]];
         BOOL dark = [self isDark];
         self.petLabel.textColor = dark ? [UIColor whiteColor] : [UIColor darkGrayColor];
-        self.petFace.backgroundColor = [self themeAccentColor];
+        if (self.petFace.highlighted) {
+            self.petFace.highlighted = NO;
+            self.petFace.image = JBPetImage(NO);
+        }
     }
+}
+
+// 每敲一下宠物蹦一下；点它也会蹦，纯表情反馈，不改任何数据
+- (void)bouncePet {
+    if (!self.petFace) return;
+    [UIView animateWithDuration:0.10 animations:^{
+        self.petFace.transform = CGAffineTransformMakeScale(1.18, 0.92);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.16 animations:^{
+            self.petFace.transform = CGAffineTransformIdentity;
+        }];
+    }];
+}
+
+- (void)petTapped {
+    [self bouncePet];
+    [self showToast:[NSString stringWithFormat:@"Lv.%@ · 今日 %@ 字",
+                      [self petStats][@"level"], [self petStats][@"today"]]];
 }
 
 #pragma mark - 快捷输入码
