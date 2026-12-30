@@ -21,6 +21,7 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
     // id / 设置页标题 / 功能开关 key
     return @[@[@"quick",   @"快捷输入码",                 @"featShortcut"],
              @[@"code",    @"验证码 / 取件码",            @"featCode"],
+             @[@"notif",   @"通知历史",                   @"featNotif"],
              @[@"ocr",     @"取字（图片转文字）",          @"featOCR"],
              @[@"meme",    @"表情（大字生成）",            @"featMeme"],
              @[@"draft",   @"草稿保险箱",                 @"featDraft"],
@@ -303,6 +304,16 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:pet];
     [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
 
+    [specs addObject:[self group:@"通知历史"
+        footer:@"通知只存本机。只能记录装上之后来的通知；App 自己隐藏了预览的只能记到标题。"
+               @"「不记录的 App」填 bundle id，逗号分隔，如 com.alipay.iphoneclient"]];
+    [specs addObject:[self sliderSpec:@"保留天数" key:@"notifKeepDays" min:1 max:30 def:7]];
+    [specs addObject:[self sliderSpec:@"最多条数" key:@"notifMaxCount" min:50 max:500 def:200]];
+    [specs addObject:[self switchSpec:@"敏感内容打码显示" key:@"notifMaskSensitive" def:YES]];
+    [specs addObject:[self editSpec:@"不记录的 App" key:@"notifExcludeApps"
+                        placeholder:@"bundle id，逗号分隔"]];
+    [specs addObject:[self buttonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
+
     [specs addObject:[self group:@"数据与日志"
         footer:[NSString stringWithFormat:
             @"日志：%@/JiBoKeyboard.log\n工具条不出现时，把日志里「本体 ctor 进入」「首个 inputAccessoryView 回调」两行发给季伯腾。",
@@ -358,6 +369,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 - (void)clearDrafts { JBWriteJSON(@"drafts.json", @{}); JBSharedSet(@"drafts", @{}); }
 - (void)clearCodes { JBWriteJSON(@"codes.json", @[]); JBSharedSet(@"codes", @[]); }
+- (void)clearNotifications { JBWriteJSON(@"notifications.json", @[]); JBSharedSet(@"notifications", @[]); }
 - (void)resetStats {
     JBWriteJSON(@"stats.json", @{@"date": @"", @"today": @0, @"total": @0});
     JBSharedSet(@"stats", @{@"date": @"", @"today": @0, @"total": @0});

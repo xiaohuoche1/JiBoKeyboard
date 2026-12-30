@@ -16,6 +16,7 @@ static NSArray<NSDictionary *> *JBTabs(void) {
     return @[
         @{@"id": @"quick",   @"name": @"快捷",   @"feat": @"featShortcut"},
         @{@"id": @"code",    @"name": @"验证码", @"feat": @"featCode"},
+        @{@"id": @"notif",   @"name": @"通知",   @"feat": @"featNotif"},
         @{@"id": @"ocr",     @"name": @"取字",   @"feat": @"featOCR"},
         @{@"id": @"meme",    @"name": @"表情",   @"feat": @"featMeme"},
         @{@"id": @"draft",   @"name": @"草稿",   @"feat": @"featDraft"},
@@ -957,6 +958,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             self.lastBadgeAt = [NSDate date].timeIntervalSince1970;
             [self setBadge:@"code" count:JBBoolPref(@"featCode", YES) ? (NSInteger)[self validCodes].count : 0];
             [self setBadge:@"draft" count:JBBoolPref(@"featDraft", YES) ? (NSInteger)[self validDrafts].count : 0];
+            [self setBadge:@"notif" count:JBBoolPref(@"featNotif", YES)
+                ? [self unreadNotificationCount] : 0];
         }
         if (JBBoolPref(@"featTypo", YES) &&
             [NSDate date].timeIntervalSince1970 - self.lastTypoAt > 0.7) {
@@ -1167,6 +1170,29 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 #pragma mark - 验证码 / 草稿 数据
+
+- (NSArray<NSDictionary *> *)validNotifications {
+    id shared = JBSharedGet(@"notifications");
+    NSArray *all = [shared isKindOfClass:[NSArray class]] ? shared : JBReadJSON(@"notifications.json");
+    if (![all isKindOfClass:[NSArray class]]) return @[];
+    double keepDays = JBDoublePref(@"notifKeepDays", 7);
+    if (keepDays < 1) keepDays = 7;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *n in all) {
+        if (![n isKindOfClass:[NSDictionary class]]) continue;
+        if (now - [n[@"time"] doubleValue] < keepDays * 86400) [out addObject:n];
+    }
+    return [[out reverseObjectEnumerator] allObjects];
+}
+
+- (NSInteger)unreadNotificationCount {
+    double lastSeen = [JBSharedGet(@"notifSeen") doubleValue];
+    NSInteger count = 0;
+    for (NSDictionary *n in [self validNotifications])
+        if ([n[@"time"] doubleValue] > lastSeen) count++;
+    return count;
+}
 
 - (NSArray<NSDictionary *> *)validCodes {
     NSArray *all = JBSharedGet(@"codes");           // 小助手写在共享域，沙盒里也能读到

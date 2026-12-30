@@ -7,6 +7,7 @@
 
 static const void *kJBDataKey = &kJBDataKey;
 static NSString *gOCRResult = nil;
+static NSString *gNotifFilter = @"all";   // 通知面板筛选：all/code/express/bank/other
 static NSInteger gMemeStyle = 0;      // 0 渐变 1 纯色 2 深色
 static NSInteger gSpecialMode = 0;    // 0 车牌 1 金额 2 日期
 static JBDoodleView *gDoodle = nil;
@@ -98,6 +99,7 @@ static void JBWritePref(NSString *key, id value) {
     NSDictionary *meta = @{
         @"quick":   @[@"快捷输入码", @"打码自动展开，也可点选上屏 · 在设置里编辑"],
         @"code":    @[@"验证码 / 取件码", @"来自短信与通知 · 点一下填入输入框"],
+        @"notif":   @[@"通知历史", @"划掉的通知也能在这找回 · 点码上屏，点普通通知复制，长按删除"],
         @"ocr":     @[@"复制图片提取文字", @"识别剪贴板里的图片文字"],
         @"meme":    @[@"大字表情生成", @"一句话变表情图 · 生成后长按粘贴发送"],
         @"draft":   @[@"草稿保险箱", @"按 App 保存 · 24 小时自动删 · 点一下恢复"],
@@ -110,6 +112,7 @@ static void JBWritePref(NSString *key, id value) {
     self.panelSub.text = meta[tab][1] ?: @"";
     if ([tab isEqualToString:@"quick"]) [self buildQuick:content];
     else if ([tab isEqualToString:@"code"]) [self buildCode:content];
+    else if ([tab isEqualToString:@"notif"]) [self buildNotif:content];
     else if ([tab isEqualToString:@"ocr"]) [self buildOCR:content];
     else if ([tab isEqualToString:@"meme"]) [self buildMeme:content];
     else if ([tab isEqualToString:@"draft"]) [self buildDraft:content];
@@ -178,6 +181,135 @@ static void JBWritePref(NSString *key, id value) {
                                 action:@selector(codeClear:) data:nil];
     [sv addSubview:clear];
     sv.contentSize = CGSizeMake(w, y + 54);
+}
+
+#pragma mark - 通知历史
+
+- (NSString *)notifCategoryName:(NSString *)cat {
+    if ([cat isEqualToString:@"code"]) return @"验证码";
+    if ([cat isEqualToString:@"express"]) return @"快递";
+    if ([cat isEqualToString:@"bank"]) return @"银行";
+    return @"其他";
+}
+
+/// 敏感打码：4 位以上连续数字换成 ••••（只影响显示，点按上屏/复制仍是原文）
+- (NSString *)notifMasked:(NSString *)text category:(NSString *)cat {
+    if (!text.length || !JBBoolPref(@"notifMaskSensitive", YES)) return text ?: @"";
+    if (![cat isEqualToString:@"code"] && ![cat isEqualToString:@"bank"]) return text;
+    NSRegularExpression *re = [NSRegularExpression
+        regularExpressionWithPattern:@"[0-9]{4,}" options:0 error:nil];
+    return [re stringByReplacingMatchesInString:text options:0
+        range:NSMakeRange(0, text.length) withTemplate:@"••••"];
+}
+
+- (void)buildNotif:(UIView *)content {
+    // 打开面板即算已读，徽标清零
+    JBSharedSet(@"notifSeen", @([NSDate date].timeIntervalSince1970));
+
+    CGFloat w = content.bounds.size.width;
+    NSArray<NSArray<NSString *> *> *filters = @[@[@"all", @"全部"], @[@"code", @"验证码"],
+                                               @[@"express", @"快递"], @[@"bank", @"银行"],
+                                               @[@"other", @"其他"]];
+    CGFloat x = 12;
+    for (NSArray<NSString *> *f in filters) {
+        CGFloat fw = f[1].length > 2 ? 66 : 52;
+        UIButton *chip = [self cardButton:f[1] sub:nil frame:CGRectMake(x, 8, fw, 34)
+                                   action:@selector(notifFilterTapped:) data:f[0]];
+        if ([gNotifFilter isEqualToString:f[0]]) {
+            chip.backgroundColor = [self themePrimaryColor];
+            [chip setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        [content addSubview:chip];
+        x += fw + 8;
+    }
+
+    NSMutableArray<NSDictionary *> *list = [NSMutableArray array];
+    for (NSDictionary *n in [self validNotifications])
+        if ([gNotifFilter isEqualToString:@"all"] ||
+            [n[@"category"] isEqualToString:gNotifFilter]) [list addObject:n];
+
+    if (!list.count) {
+        UILabel *l = [self emptyLabel:@"暂无通知记录\n只能记录装上之后来的通知，划掉的也能在这里找回" in:content];
+        CGRect fr = l.frame; fr.origin.y += 30; l.frame = fr;
+        return;
+    }
+
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:
+        CGRectMake(0, 50, w, content.bounds.size.height - 50)];
+    sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    sv.showsVerticalScrollIndicator = NO;
+    [content addSubview:sv];
+
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm";
+    CGFloat y = 4;
+    for (NSDictionary *n in list) {
+        NSString *title = [n[@"title"] length] ? n[@"title"] : (n[@"section"] ?: @"通知");
+        NSString *msg = [self notifMasked:n[@"message"] category:n[@"category"]];
+        if (msg.length > 60) msg = [[msg substringToIndex:60] stringByAppendingString:@"…"];
+        NSString *sub = [NSString stringWithFormat:@"%@ · %@%@",
+            [self notifCategoryName:n[@"category"]],
+            [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:[n[@"time"] doubleValue]]],
+            msg.length ? [@" · " stringByAppendingString:msg] : @""];
+        UIButton *card = [self cardButton:title sub:sub frame:CGRectMake(12, y, w - 24, 56)
+                                   action:@selector(notifTapped:) data:n];
+        [card addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(notifLongPressed:)]];
+        [sv addSubview:card];
+        y += 66;
+    }
+    [sv addSubview:[self cardButton:@"清空全部通知记录" sub:nil
+                              frame:CGRectMake(12, y, w - 24, 44)
+                             action:@selector(notifClear:) data:nil]];
+    sv.contentSize = CGSizeMake(w, y + 54);
+}
+
+- (void)notifFilterTapped:(UIButton *)sender {
+    gNotifFilter = objc_getAssociatedObject(sender, kJBDataKey) ?: @"all";
+    [self rebuildPanelContent];   // 就地重画，不要 toggle 两次（会闪）
+}
+
+- (void)notifTapped:(UIButton *)sender {
+    NSDictionary *n = objc_getAssociatedObject(sender, kJBDataKey);
+    if (![n isKindOfClass:[NSDictionary class]]) return;
+    NSString *text = [NSString stringWithFormat:@"%@ %@", n[@"title"] ?: @"", n[@"message"] ?: @""];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:
+        @"(?:验证码|校验码|动态码|安全码|取件码|取餐码)[^0-9A-Za-z]{0,10}([0-9A-Za-z][0-9A-Za-z\\-]{2,14})"
+        options:0 error:nil];
+    NSTextCheckingResult *m = [re firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+    if (m && m.numberOfRanges > 1) {
+        [self insertText:[text substringWithRange:[m rangeAtIndex:1]]];
+        [self closePanel];
+        return;
+    }
+    [UIPasteboard generalPasteboard].string =
+        [NSString stringWithFormat:@"%@\n%@", n[@"title"] ?: @"", n[@"message"] ?: @""];
+    [self showToast:@"已复制通知全文"];
+}
+
+- (void)notifLongPressed:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    NSDictionary *target = objc_getAssociatedObject(gr.view, kJBDataKey);
+    if (![target isKindOfClass:[NSDictionary class]]) return;
+    id shared = JBSharedGet(@"notifications");
+    NSMutableArray *all = [shared isKindOfClass:[NSArray class]] ? [shared mutableCopy] : nil;
+    if (!all) all = [JBReadJSON(@"notifications.json") mutableCopy] ?: [NSMutableArray array];
+    for (NSDictionary *n in [all copy]) {
+        if ([n isKindOfClass:[NSDictionary class]] &&
+            [n[@"time"] doubleValue] == [target[@"time"] doubleValue] &&
+            [n[@"title"] isEqualToString:(target[@"title"] ?: @"")]) [all removeObject:n];
+    }
+    JBSharedSet(@"notifications", all);
+    JBWriteJSON(@"notifications.json", all);
+    [self showToast:@"已删除这条通知"];
+    [self rebuildPanelContent];
+}
+
+- (void)notifClear:(UIButton *)sender {
+    JBSharedSet(@"notifications", @[]);
+    JBWriteJSON(@"notifications.json", @[]);
+    [self showToast:@"通知历史已清空"];
+    [self rebuildPanelContent];
 }
 
 - (void)codeTapped:(UIButton *)sender {

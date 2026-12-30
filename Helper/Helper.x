@@ -71,6 +71,68 @@ static NSString *JBStringFromBulletin(id bulletin, NSArray<NSString *> *keys) {
     return nil;
 }
 
+static NSString *JBNotifCategory(NSString *text) {
+    if ([text containsString:@"验证码"] || [text containsString:@"取件码"] ||
+        [text containsString:@"取餐码"] || [text containsString:@"校验码"] ||
+        [text containsString:@"动态码"])
+        return @"code";
+    if ([text containsString:@"快递"] || [text containsString:@"包裹"] ||
+        [text containsString:@"驿站"] || [text containsString:@"丰巢"] ||
+        [text containsString:@"派送"] || [text containsString:@"签收"] ||
+        [text containsString:@"取件"])
+        return @"express";
+    if ([text containsString:@"银行"] || [text containsString:@"转账"] ||
+        [text containsString:@"到账"] || [text containsString:@"余额"] ||
+        [text containsString:@"消费"] || [text containsString:@"还款"] ||
+        [text containsString:@"账单"])
+        return @"bank";
+    return @"other";
+}
+
+static void JBRecordNotification(NSString *title, NSString *message, NSString *section) {
+    @try {
+        if (!JBBoolPref(@"featNotif", YES)) return;
+        if (!title.length && !message.length) return;
+        NSString *exclude = JBStringPref(@"notifExcludeApps");
+        if (exclude.length && section.length) {
+            NSArray *parts = [exclude componentsSeparatedByCharactersInSet:
+                [NSCharacterSet characterSetWithCharactersInString:@",; "]];
+            if ([parts containsObject:section]) return;
+        }
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        id shared = JBSharedGet(@"notifications");
+        NSMutableArray *all = [shared isKindOfClass:[NSArray class]] ? [shared mutableCopy] : nil;
+        if (!all) all = [JBReadJSON(@"notifications.json") mutableCopy] ?: [NSMutableArray array];
+        // 60 秒内同 App 同标题同内容去重（BBServer 可能重复发布）
+        for (NSDictionary *n in all) {
+            if ([n isKindOfClass:[NSDictionary class]] &&
+                now - [n[@"time"] doubleValue] < 60 &&
+                [n[@"section"] isEqualToString:(section ?: @"")] &&
+                [n[@"title"] isEqualToString:(title ?: @"")] &&
+                [n[@"message"] isEqualToString:(message ?: @"")])
+                return;
+        }
+        NSString *text = [NSString stringWithFormat:@"%@ %@", title ?: @"", message ?: @""];
+        [all addObject:@{@"title": title ?: @"",
+                         @"message": message ?: @"",
+                         @"section": section ?: @"",
+                         @"category": JBNotifCategory(text),
+                         @"time": @(now)}];
+        double keepDays = JBDoublePref(@"notifKeepDays", 7);
+        if (keepDays < 1) keepDays = 7;
+        NSInteger maxCount = (NSInteger)JBDoublePref(@"notifMaxCount", 200);
+        if (maxCount < 10) maxCount = 200;
+        NSMutableArray *kept = [NSMutableArray array];
+        for (NSDictionary *n in all)
+            if ([n isKindOfClass:[NSDictionary class]] &&
+                now - [n[@"time"] doubleValue] < keepDays * 86400) [kept addObject:n];
+        while ((NSInteger)kept.count > maxCount) [kept removeObjectAtIndex:0];
+        JBSharedSet(@"notifications", kept);      // 键盘/设置页真正读的是这个
+        JBWriteJSON(@"notifications.json", kept); // 兜底
+        JBLog(@"记录通知 [%@] %@ %@", section, title, message);
+    } @catch (id e) {}
+}
+
 static void JBHandleBulletin(id bulletin) {
     @try {
         if (!bulletin || !JBBoolPref(@"enabled", YES)) return;
@@ -79,6 +141,7 @@ static void JBHandleBulletin(id bulletin) {
         NSString *section = JBStringFromBulletin(bulletin, @[@"sectionID", @"sectionId"]);
         NSString *text = [NSString stringWithFormat:@"%@ %@", title ?: @"", message ?: @""];
         JBExtractCodes(text, section ?: title);
+        JBRecordNotification(title, message, section);
     } @catch (id e) {}
 }
 
