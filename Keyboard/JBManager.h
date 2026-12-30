@@ -42,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)closePanel;
 - (void)rebuildPanelContent;   // 面板开着就地重画内容（调美化参数时用，不开关面板）
 - (void)refreshChipStyles;
+- (void)layoutChips;           // 按钮间距/胶囊宽度/顺序变了就地重排
 
 // 数据（Panels.m 用）
 - (NSDictionary<NSString *, NSString *> *)shortcutMap;      // code -> 原始值（含 {date} 等变量）

@@ -16,6 +16,83 @@ static void JBWritePref(NSString *key, id value) {
     JBPostPrefsChanged();
 }
 
+#pragma mark - 按钮排序
+
+/// 与 Tweak.x 里 JBTabs() 的 id/显示名保持一致
+static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
+    return @[@[@"quick", @"快捷"], @[@"code", @"验证码"], @[@"ocr", @"取字"],
+             @[@"meme", @"表情"], @[@"draft", @"草稿"], @[@"typo", @"错字"],
+             @[@"special", @"专用"], @[@"doodle", @"涂鸦"], @[@"skin", @"美化"]];
+}
+
+@interface JBChipOrderController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSString *> *ids;
+@end
+
+@implementation JBChipOrderController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"按钮顺序";
+    self.tableView.editing = YES;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave
+                                                      target:self action:@selector(saveOrder)];
+    // 默认顺序 → 叠加已保存顺序 → 新按钮补在末尾
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    id saved = JBPrefs()[@"chipOrder"];
+    if ([saved isKindOfClass:[NSArray class]]) {
+        for (NSString *tid in (NSArray *)saved) {
+            for (NSArray<NSString *> *row in JBChipTable())
+                if ([row[0] isEqualToString:tid] && ![ids containsObject:tid]) [ids addObject:tid];
+        }
+    }
+    for (NSArray<NSString *> *row in JBChipTable())
+        if (![ids containsObject:row[0]]) [ids addObject:row[0]];
+    self.ids = ids;
+}
+
+- (void)saveOrder {
+    JBWritePref(@"chipOrder", self.ids);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (NSString *)nameForID:(NSString *)tid {
+    for (NSArray<NSString *> *row in JBChipTable())
+        if ([row[0] isEqualToString:tid]) return row[1];
+    return tid;
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return self.ids.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"chipOrderCell"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                   reuseIdentifier:@"chipOrderCell"];
+    c.textLabel.text = [self nameForID:self.ids[ip.row]];
+    c.showsReorderControl = YES;
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    return c;
+}
+
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv
+           editingStyleForRowAtIndexPath:(NSIndexPath *)ip {
+    return UITableViewCellEditingStyleNone;   // 只拖动排序，不给删除
+}
+
+- (BOOL)tableView:(UITableView *)tv canMoveRowAtIndexPath:(NSIndexPath *)ip { return YES; }
+
+- (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)from
+      toIndexPath:(NSIndexPath *)to {
+    NSString *tid = self.ids[from.row];
+    [self.ids removeObjectAtIndex:from.row];
+    [self.ids insertObject:tid atIndex:to.row];
+}
+
+@end
+
 #pragma mark - 快捷输入码编辑器
 
 @interface JBShortcutEditorController : UIViewController
@@ -138,6 +215,10 @@ static void JBWritePref(NSString *key, id value) {
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     edit->action = @selector(openShortcutEditor);
     [specs addObject:edit];
+    PSSpecifier *order = [PSSpecifier preferenceSpecifierNamed:@"按钮顺序（拖动调整）" target:self
+        set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    order->action = @selector(openChipOrder);
+    [specs addObject:order];
     [specs addObject:[self switchSpec:@"验证码 / 取件码" key:@"featCode" def:YES]];
     [specs addObject:[self switchSpec:@"取字（图片转文字）" key:@"featOCR" def:YES]];
     [specs addObject:[self switchSpec:@"表情（大字生成）" key:@"featMeme" def:YES]];
@@ -165,11 +246,28 @@ static void JBWritePref(NSString *key, id value) {
     [specs addObject:[self sliderSpec:@"面板圆角" key:@"skinCornerRadius" min:0 max:20 def:12]];
     [specs addObject:[self sliderSpec:@"工具条透明度" key:@"skinOpacity" min:0.3 max:1.0 def:0.92]];
     [specs addObject:[self sliderSpec:@"字体大小" key:@"skinFontScale" min:0.8 max:1.4 def:1.0]];
+    [specs addObject:[self sliderSpec:@"按钮间距" key:@"skinChipGap" min:0 max:24 def:7]];
+    [specs addObject:[self sliderSpec:@"按钮宽度" key:@"skinChipPad" min:18 max:60 def:30]];
     [specs addObject:[self editSpec:@"背景图路径" key:@"skinBgImagePath"
                         placeholder:@"/var/mobile/Library/JiBoKeyboard/bg.png"]];
 
-    [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。"]];
+    [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。形象可以随时换（键盘上长按小宠物也能换下一只）。"]];
     [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
+    PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:@"小宠物形象" target:self
+        set:@selector(setValue:specifier:) get:@selector(getValue:)
+        detail:nil cell:PSLinkListCell edit:nil];
+    [pet setProperty:@"petKind" forKey:@"jbKey"];
+    [pet setProperty:@"alien" forKey:@"jbDefault"];
+    [pet setProperty:@[@"alien", @"cat", @"dog", @"rabbit", @"panda", @"dino", @"penguin", @"chick"]
+              forKey:@"values"];
+    [pet setProperty:@[@"小外星人（默认）", @"小猫", @"小狗", @"小兔", @"熊猫", @"小恐龙", @"企鹅", @"小鸡"]
+              forKey:@"titles"];
+    [pet setProperty:@[@"alien", @"cat", @"dog", @"rabbit", @"panda", @"dino", @"penguin", @"chick"]
+              forKey:@"validValues"];
+    [pet setProperty:@[@"小外星人（默认）", @"小猫", @"小狗", @"小兔", @"熊猫", @"小恐龙", @"企鹅", @"小鸡"]
+              forKey:@"validTitles"];
+    [pet setProperty:JBPrefsDomain forKey:@"defaults"];
+    [specs addObject:pet];
     [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
 
     [specs addObject:[self group:@"数据与日志"
@@ -208,6 +306,11 @@ static void JBWritePref(NSString *key, id value) {
 - (void)setValue:(id)value specifier:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"jbKey"];
     if (key) JBWritePref(key, value);
+}
+
+- (void)openChipOrder {
+    JBChipOrderController *c = [[JBChipOrderController alloc] initWithStyle:UITableViewStyleGrouped];
+    [self.navigationController pushViewController:c animated:YES];
 }
 
 - (void)openShortcutEditor {

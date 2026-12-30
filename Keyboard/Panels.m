@@ -625,13 +625,10 @@ static void JBWritePref(NSString *key, id value) {
                  min:0.3 max:1.0 value:JBDoublePref(@"skinOpacity", 0.92)];
     [self skinSlider:content y:154 title:@"字体大小" key:@"skinFontScale"
                  min:0.8 max:1.4 value:JBDoublePref(@"skinFontScale", 1.0)];
-    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(12, 192, w - 24, 18)];
-    hint.font = [UIFont systemFontOfSize:11];
-    hint.textColor = [UIColor grayColor];
-    NSString *bg = JBStringPref(@"skinBgImagePath");
-    hint.text = bg.length ? [NSString stringWithFormat:@"背景图：%@", bg]
-                          : @"自定义背景图：在设置→季伯键盘→美化 里填图片路径";
-    [content addSubview:hint];
+    [self skinSlider:content y:196 title:@"按钮间距" key:@"skinChipGap"
+                 min:0 max:24 value:JBDoublePref(@"skinChipGap", 7)];
+    [self skinSlider:content y:238 title:@"按钮宽度" key:@"skinChipPad"
+                 min:18 max:60 value:JBDoublePref(@"skinChipPad", 30)];
 }
 
 - (void)skinSlider:(UIView *)content y:(CGFloat)y title:(NSString *)title
@@ -662,6 +659,8 @@ static void JBWritePref(NSString *key, id value) {
 - (void)skinSliderChanged:(UISlider *)sender {
     NSString *key = objc_getAssociatedObject(sender, kJBDataKey);
     JBWritePref(key, @(sender.value));
+    if ([key isEqualToString:@"skinChipGap"] || [key isEqualToString:@"skinChipPad"])
+        [self layoutChips];        // 间距/宽度是布局参数，不改皮肤也得重排
     [self applySkin];
 }
 
