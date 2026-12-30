@@ -19,19 +19,19 @@ jobs:
 
       - name: Build rootless
         run: |
+          rm -rf packages out-rootless
           make clean package THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DEBUG=0
           mkdir -p out-rootless
-          cp packages/*.deb out-rootless/
           VER=$(grep '^Version:' control | awk '{print $2}')
-          mv out-rootless/*.deb "out-rootless/JiBoKeyboard-${VER}-test-rootless.deb"
+          cp "$(ls -t packages/*.deb | head -1)" "out-rootless/JiBoKeyboard-${VER}-test-rootless.deb"
 
       - name: Build roothide
         run: |
+          rm -rf packages out-roothide
           make clean package THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_DEBUG=0
           mkdir -p out-roothide
-          cp packages/*.deb out-roothide/
           VER=$(grep '^Version:' control | awk '{print $2}')
-          mv out-roothide/*.deb "out-roothide/JiBoKeyboard-${VER}-test-roothide.deb"
+          cp "$(ls -t packages/*.deb | head -1)" "out-roothide/JiBoKeyboard-${VER}-test-roothide.deb"
 
       - name: Check arm64e slices
         run: |
