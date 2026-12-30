@@ -1502,7 +1502,7 @@ static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer
                 return;   // 守护进程/appex：不加载界面、不刷日志
             }
             if (!run) return;
-            JBLogForce(@"季伯键盘本体加载（系统键盘层 0.3.1）app=%@ sharedDir=%@ filter=显式 Bundles 名单",
+            JBLogForce(@"季伯键盘本体加载（系统键盘层 0.3.17）app=%@ sharedDir=%@ filter=显式 Bundles 名单",
                        bid, JBSharedDir());
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 JBPrefsChangedCallback, (__bridge CFStringRef)JBPrefsChangedNotif,

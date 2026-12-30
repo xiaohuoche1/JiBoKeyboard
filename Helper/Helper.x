@@ -255,12 +255,22 @@ static NSArray<NSString *> *JBAllSyncDirs(void) {
 }
 
 static NSDictionary *JBNewestPrefsAcross(void) {
+    // 候选：① 全局 CFPreferences 层（已有权威） ② 各 App 容器里的 prefs.json
+    // 统一规则：只认带 __v 的，取版本号最大者。
     NSDictionary *best = nil;
     double bestV = -DBL_MAX;
+
+    NSDictionary *g = JBReadGlobalPrefsDomain();
+    if ([g isKindOfClass:[NSDictionary class]] && g.count && g[@"__v"]) {
+        best = g;
+        bestV = [g[@"__v"] doubleValue];
+    }
+
     for (NSString *dir in JBAllSyncDirs()) {
         NSDictionary *d = JBReadJSONFileInDir(dir, @"prefs.json");
         if (![d isKindOfClass:[NSDictionary class]] || !d.count) continue;
         id v = d[@"__v"];
+        if (!v) continue;                       // 无版本号的不参与
         double vv = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0;
         if (vv > bestV) { bestV = vv; best = d; }
     }
@@ -271,10 +281,18 @@ static NSDictionary *JBNewestPrefsAcross(void) {
 static NSInteger JBPushPrefsToAll(void) {
     NSDictionary *best = JBNewestPrefsAcross();
     if (!best.count) return 0;
+
+    // ★ 第一步必须是全局 CFPreferences 层。
+    //   它由小助手（SpringBoard，无沙盒）写入、所有 App 都能读到 ——
+    //   这是唯一不依赖文件权限的跨进程通道。
+    BOOL globalOK = JBWriteGlobalPrefsDomain(best);
+
+    // 第二步：各 App 容器也写一份（多一层保险，且让 Filza 能看）
     NSInteger n = 0;
     for (NSString *dir in JBAllSyncDirs()) {
         if (JBWritePrefsSnapshot(best, dir)) n++;
     }
+    if (globalOK) n++;
     return n;
 }
 
@@ -300,12 +318,33 @@ static void JBPushSharedToAll(void) {
 }
 
 static NSTimeInterval gLastPush = 0;
+static BOOL gPushQueued = NO;
 
+static void JBDoFullPushNow(NSString *reason);
+
+// ★ 0.3.17 修正：原来的 0.25 秒防抖是「直接丢弃」。
+//   设置页拖滑块会连发十几次通知，最后一次（也就是最终值）很可能正好被丢，
+//   结果就是「拖完一松手，别的 App 还是旧值」。
+//   现在改成合并：冷却期内的请求不丢，攒成一次延后执行。
 static void JBDoFullPush(NSString *reason) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - gLastPush < 0.25) {
+        if (!gPushQueued) {
+            gPushQueued = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                gPushQueued = NO;
+                JBDoFullPushNow(@"合并延迟");
+            });
+        }
+        return;
+    }
+    JBDoFullPushNow(reason);
+}
+
+static void JBDoFullPushNow(NSString *reason) {
     @try {
-        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-        if (now - gLastPush < 0.25) return;   // 抖动保护：设置页拖滑块会连发
-        gLastPush = now;
+        gLastPush = [NSDate date].timeIntervalSince1970;
 
         NSInteger n = JBPushPrefsToAll();
         JBPushSharedToAll();
@@ -314,7 +353,11 @@ static void JBDoFullPush(NSString *reason) {
             (__bridge CFStringRef)JBPrefsPushedNotif, NULL, NULL, YES);
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)JBSharedPushedNotif, NULL, NULL, YES);
-        JBLogForce(@"同步推送(%@) 配置已灌入 %ld 个容器", reason ?: @"?", (long)n);
+        NSDictionary *chk = JBReadGlobalPrefsDomain();
+        BOOL gOK = (chk.count > 0 && chk[@"__v"]);
+        JBLogForce(@"同步推送(%@) 全局层=%@ 已灌入 %ld 处 v=%@",
+                   reason ?: @"?", gOK ? @"OK" : @"失败",
+                   (long)n, gOK ? (chk[@"__v"] ?: @"?") : @"无");
     } @catch (id e) {
         JBLogForce(@"同步推送异常: %@", e);
     }
@@ -336,25 +379,52 @@ static void JBHelperSyncStart(void) {
                 JBChangedCallback, (__bridge CFStringRef)n, NULL,
                 CFNotificationSuspensionBehaviorDeliverImmediately);
         }
-        // 小助手自己启动时补一次，把上次没灌完的补齐
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ JBDoFullPush(@"启动补齐"); });
-        // ★ 兜底对账：通知有可能被系统在进程刚起/被杀时丢掉，
-        //   每 8 秒扫一次各容器的 __v，不一致才推。没人改配置时零开销。
-        [NSTimer scheduledTimerWithTimeInterval:8.0 repeats:YES block:^(NSTimer *t) {
-            @try {
-                NSDictionary *best = JBNewestPrefsAcross();
-                if (!best.count) return;
-                double bestV = [best[@"__v"] respondsToSelector:@selector(doubleValue)]
-                             ? [best[@"__v"] doubleValue] : 0;
-                for (NSString *dir in JBAllSyncDirs()) {
-                    NSDictionary *d = JBReadJSONFileInDir(dir, @"prefs.json");
-                    double v = [d[@"__v"] respondsToSelector:@selector(doubleValue)]
-                             ? [d[@"__v"] doubleValue] : -1;
-                    if (v != bestV) { JBDoFullPush(@"定时对账"); return; }
-                }
-            } @catch (id e) {}
-        }];
+        // ★ 关键：%ctor 执行时 SpringBoard 的主线程 runloop 还没起来，
+        //   直接 [NSTimer scheduledTimer...] 挂到当前（可能是非主）runloop，
+        //   可能永远不触发。必须显式丢到主队列，等 runloop 跑起来再装定时器。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // 启动补齐（延迟 2 秒，等小助手自身初始化完）
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ JBDoFullPush(@"启动补齐"); });
+
+            // 兜底对账：通知万一被系统丢掉，也能自动收敛。
+            // 用 dispatch_source 而不是 NSTimer：前者不受 runloop mode 影响，
+            // 锁屏/低电量/后台都不会被挂起。
+            dispatch_source_t timer = dispatch_source_create(
+                DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+            if (timer) {
+                dispatch_source_set_timer(timer,
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                    (uint64_t)(8.0 * NSEC_PER_SEC),
+                    (uint64_t)(1.0 * NSEC_PER_SEC));
+                dispatch_source_set_event_handler(timer, ^{
+                    @try {
+                        NSDictionary *best = JBNewestPrefsAcross();
+                        if (!best.count) return;
+                        id bv = best[@"__v"];
+                        if (!bv) return;
+                        double bestV = [bv doubleValue];
+                        for (NSString *dir in JBAllSyncDirs()) {
+                            NSDictionary *d = JBReadJSONFileInDir(dir, @"prefs.json");
+                            id dv = d[@"__v"];
+                            double v = [dv respondsToSelector:@selector(doubleValue)]
+                                     ? [dv doubleValue] : -1;
+                            if (v != bestV) {
+                                dispatch_async(dispatch_get_main_queue(), ^{
+                                    JBDoFullPush(@"定时对账");
+                                });
+                                return;
+                            }
+                        }
+                    } @catch (id e) {}
+                });
+                dispatch_resume(timer);
+                // 持有引用防止被释放（static 变量，进程存活期内一直在）
+                static dispatch_source_t sKeepAlive = nil;
+                sKeepAlive = timer;
+            }
+        });
     });
 }
 

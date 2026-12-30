@@ -104,8 +104,84 @@ NSString *JBPrivateDir(void) {
             if (JBDirWritable(dir)) { gSharedDir = [dir copy]; break; }
         }
         if (!gSharedDir) gSharedDir = NSTemporaryDirectory();
+        // 诊断：把最终选中的目录写进日志，便于判定沙盒行为
+        // （设置 App 是系统应用，容器路径和其它 App 不同，必须能一眼看出）
+        JBLogForce(@"目录选定 pid=%d proc=%@ dir=%@",
+                   (int)getpid(), NSProcessInfo.processInfo.processName, gSharedDir);
     });
     return gSharedDir;
+}
+
+// ===================================================================
+// ★★★ 0.3.17 核心通道：CFPreferences 的 AnyUser/AnyHost 层
+// -------------------------------------------------------------------
+// 为什么之前的方案都不行（真机已验证）：
+//   1. Darwin 通知不传 userInfo  → 带载荷广播全空转
+//   2. 沙盒 App 写不进 /var/mobile/Library → 各 App 各自一份，互不可见
+//   3. 「小助手写进别的 App 容器」在 roothide 上并不保证成功
+//   4. 各 App 容器里的 com.jibo.jibokeyboard.plist 是**每进程私有域**，
+//      微信那份只有 6 个 skin 键、没有 enabled/featXXX（真机铁证）
+//
+// 唯一同时满足「沙盒可读 + 小助手可写 + 全局唯一」的，是 cfprefsd 的
+// AnyUser/AnyHost 层：它在 cfprefsd 这个系统守护进程里只有一份，
+// 所有 App 读到的都是同一份，不需要任何文件权限。
+// ===================================================================
+NSString *const JBGlobalPrefsDomain = @"com.jibo.jibokeyboard.global";
+
+/// 读全局层（所有 App 都能读到同一份）
+NSDictionary *JBReadGlobalPrefsDomain(void) {
+    // AnyUser/AnyHost 是全局唯一层。若系统拒绝（某些沙盒启用 restrict），
+    // 依次退到 CurrentUser/AnyHost 与 CurrentUser/CurrentHost，尽力拿到最多数据。
+    @try {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)JBGlobalPrefsDomain);
+        NSArray *combos = @[
+            @[(__bridge NSString *)kCFPreferencesAnyUser, (__bridge NSString *)kCFPreferencesAnyHost],
+            @[(__bridge NSString *)kCFPreferencesCurrentUser, (__bridge NSString *)kCFPreferencesAnyHost],
+            @[(__bridge NSString *)kCFPreferencesCurrentUser, (__bridge NSString *)kCFPreferencesCurrentHost],
+        ];
+        for (NSArray *c in combos) {
+            @try {
+                NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(
+                    NULL, (__bridge CFStringRef)JBGlobalPrefsDomain,
+                    (__bridge CFStringRef)c[0], (__bridge CFStringRef)c[1]));
+                if ([d isKindOfClass:[NSDictionary class]] && d.count) return d;
+            } @catch (id e) {}
+        }
+        return nil;
+    } @catch (id e) { return nil; }
+}
+
+/// 写全局层（小助手/Settings 这类有权限的进程能成功；沙盒写失败无害）
+BOOL JBWriteGlobalPrefsDomain(NSDictionary *d) {
+    if (![d isKindOfClass:[NSDictionary class]] || !d.count) return NO;
+    NSArray *combos = @[
+        @[(__bridge NSString *)kCFPreferencesAnyUser, (__bridge NSString *)kCFPreferencesAnyHost],
+        @[(__bridge NSString *)kCFPreferencesCurrentUser, (__bridge NSString *)kCFPreferencesAnyHost],
+    ];
+    for (NSArray *c in combos) {
+        @try {
+            for (NSString *k in d) {
+                id v = d[k];
+                if (!k.length) continue;
+                CFPreferencesSetValue((__bridge CFStringRef)k,
+                                      (__bridge CFPropertyListRef)(v ?: [NSNull null]),
+                                      (__bridge CFStringRef)JBGlobalPrefsDomain,
+                                      (__bridge CFStringRef)c[0], (__bridge CFStringRef)c[1]);
+            }
+            if (CFPreferencesAppSynchronize((__bridge CFStringRef)JBGlobalPrefsDomain)) {
+                // 写成功后立刻回读校验
+                NSDictionary *check = JBReadGlobalPrefsDomain();
+                if (check.count) return YES;
+            }
+        } @catch (id e) {}
+    }
+    return NO;
+}
+
+double JBGlobalPrefsVersion(void) {
+    NSDictionary *g = JBReadGlobalPrefsDomain();
+    id v = g[@"__v"];
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : -1;
 }
 
 NSString *JBSharedDir(void) { return JBPrivateDir(); }
@@ -188,34 +264,57 @@ void JBLog(NSString *format, ...) {
 
 #pragma mark - 配置文件读写（多副本取 __v 最大）
 
-static NSArray<NSString *> *JBPrefsFileCandidates(void) {
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    for (NSString *d in JBSharedReadDirs())
-        [out addObject:[d stringByAppendingPathComponent:@"prefs.json"]];
-    return out;
-}
-
 /// 从所有副本里挑 __v 最大的那份（同版本优先本进程那份）
 static NSDictionary *JBLoadNewestPrefs(void) {
+    // ================================================================
+    // 配置选举（0.3.17 定稿）
+    // ----------------------------------------------------------------
+    // 候选源（全部必须带 __v 才参与）：
+    //   A. 全局 CFPreferences AnyUser 层  ← 小助手写，所有 App 都能读到同一份
+    //   B. 自己容器的 prefs.json
+    //   C. 其它容器的 prefs.json
+    // 规则：取 __v 最大者。
+    //
+    // 为什么不是「全局层无条件优先」：
+    //   设置页刚改完值时，新版只写在自己容器里（v6），全局层还是上一次的 v5。
+    //   若全局层无条件优先，用户刚改的设置会看起来没生效（最长要等 8 秒对账）。
+    //   改成按版本号竞争后，v6 立刻胜出，即时生效。
+    //
+    // 为什么私有 CFPreferences 域不参与选举：
+    //   那是每个沙盒进程自己容器里的一份。微信那份只有 6 个 skin 键、
+    //   没有 enabled/featXXX（真机铁证），一旦参与选举，功能开关全部回落到
+    //   def:YES —— 用户关掉的功能全都会复活。只在「完全没有有效副本」时当种子。
+    // ================================================================
+
     NSDictionary *best = nil;
     double bestV = -DBL_MAX;
-    for (NSString *p in JBPrefsFileCandidates()) {
-        NSString *dir = [p stringByDeletingLastPathComponent];
+
+    // A. 全局层
+    NSDictionary *g = JBReadGlobalPrefsDomain();
+    if ([g isKindOfClass:[NSDictionary class]] && g.count && g[@"__v"]) {
+        best = g;
+        bestV = JBVersionOf(g);
+    }
+
+    // B/C. 文件层
+    for (NSString *dir in JBSharedReadDirs()) {
         id raw = JBReadJSONFileInDir(dir, @"prefs.json");
         if (![raw isKindOfClass:[NSDictionary class]] || ![raw count]) continue;
         NSDictionary *d = raw;
+        if (!d[@"__v"]) continue;          // 无版本号的老副本不参与选举
         double v = JBVersionOf(d);
         if (v > bestV) { bestV = v; best = d; }
     }
     if (best.count) return best;
 
-    // 没有文件才退 CFPreferences（老装机升级上来的情况）
+    // 全空：私有域当种子（视为最早版本，小助手一推就被替换）
+    if (g.count) return g;
     @try {
         CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
         NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(
             NULL, (__bridge CFStringRef)JBPrefsDomain,
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
-        if (d.count) return d;
+        if ([d isKindOfClass:[NSDictionary class]] && d.count) return d;
     } @catch (id e) {}
     return @{};
 }
@@ -276,10 +375,12 @@ BOOL JBWritePrefsSnapshot(NSDictionary *prefs, NSString *dir) {
 
 static void JBPersistPrefsEverywhere(NSDictionary *d) {
     if (!d.count) return;
-    // 自己目录必写；全局目录能写就顺手写一份，让 Filza/设置页也能看见
-    // ★ 用 XML plist 写（不是 JSON）：0.3.15 之前存的 prefs.json 就是 plist，
-    //   统一格式后 dictionaryWithContentsOfFile 才能一直读到。
+    // ① 自己容器必写（一定成功，保证本进程重启后仍是新值）
     JBWritePlistToDir(JBPrivateDir(), @"prefs.json", d);
+    // ② 全局 CFPreferences 层：只有小助手/设置页这类进程写得进，
+    //    沙盒里失败也无害（后续由小助手统一推）
+    JBWriteGlobalPrefsDomain(d);
+    // ③ 全局目录（越狱进程可写时留一份，方便 Filza 查看）
     for (NSString *g in JBGlobalDirList()) {
         if ([g isEqualToString:JBPrivateDir()]) continue;
         if (JBDirWritable(g)) { JBWritePlistToDir(g, @"prefs.json", d); break; }
@@ -289,23 +390,31 @@ static void JBPersistPrefsEverywhere(NSDictionary *d) {
 #pragma mark - 偏好 API
 
 NSDictionary *JBPrefs(void) {
+    // ★★ 必须返回「独立的不可变副本」，绝不能返回内部 gPrefsCache 的裸指针。
+    //   0.3.16 初版直接 `return gPrefsCache;` 导致设置 App 必崩：
+    //   调用方拿着这个指针去 for...in，同时 Darwin 通知线程执行
+    //   JBReloadPrefsCache() 把 gPrefsCache 换成新对象 —— 旧对象引用计数归零被释放，
+    //   调用方枚举的就是个僵尸对象，isa 已被覆写，于是
+    //   -[__NSSingleObjectEnumerator init] 抛异常 → abort()。
+    //   真机 ips 铁证：JBMergePrefsCache +256 崩在 for (id k in dict)。
     [JBCacheLock() lock];
-    NSDictionary *cached = gPrefsCache ? [gPrefsCache copy] : nil;
+    BOOL has = (gPrefsCache != nil);
     [JBCacheLock() unlock];
-    // ★ 0.3.18：必须返回副本。0.3.16/17 这里直接把 gPrefsCache 本体交出去，
-    //   调用方 JBMergePrefsCache(JBPrefs()) 就会「枚举的同时往同一个字典里写」，
-    //   真机表现是设置页/键盘 SIGABRT（崩溃栈停在 JBMergePrefsCache）。
-    if (cached) return cached;
 
-    NSDictionary *loaded = JBLoadNewestPrefs();
-    [JBCacheLock() lock];
-    if (!gPrefsCache) {
-        gPrefsCache = [loaded mutableCopy] ?: [NSMutableDictionary dictionary];
-        gPrefsCacheVersion = JBVersionOf(loaded);
+    if (!has) {
+        NSDictionary *loaded = JBLoadNewestPrefs();
+        [JBCacheLock() lock];
+        if (!gPrefsCache) {
+            gPrefsCache = [loaded mutableCopy] ?: [NSMutableDictionary dictionary];
+            gPrefsCacheVersion = JBVersionOf(loaded);
+        }
+        [JBCacheLock() unlock];
     }
-    NSDictionary *out = [gPrefsCache copy];
+
+    [JBCacheLock() lock];
+    NSDictionary *snapshot = [gPrefsCache copy] ?: @{};
     [JBCacheLock() unlock];
-    return out;
+    return snapshot;
 }
 
 void JBReloadPrefsCache(void) {
@@ -391,10 +500,17 @@ static id JBReadSharedFromDirs(NSString *key) {
 
 id JBSharedGet(NSString *key) {
     if (!key.length) return nil;
+    // ★ 同样返回副本：共享数据也会被 reload 整体替换
     [JBCacheLock() lock];
     id cached = gSharedCache[key];
     [JBCacheLock() unlock];
-    if (cached) return cached;
+    if (cached) {
+        @try {
+            if ([cached isKindOfClass:[NSArray class]] || [cached isKindOfClass:[NSDictionary class]])
+                return [cached copy];
+        } @catch (id e) {}
+        return cached;
+    }
 
     id v = JBReadSharedFromDirs(key);
     if (!v) {
@@ -409,6 +525,10 @@ id JBSharedGet(NSString *key) {
         if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
         gSharedCache[key] = v;
         [JBCacheLock() unlock];
+        @try {
+            if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSDictionary class]])
+                return [v copy];
+        } @catch (id e) {}
     }
     return v;
 }
@@ -466,28 +586,29 @@ NSDictionary<NSString *, id> *JBReadSharedSnapshotFromDir(NSString *dir) {
 }
 
 void JBMergePrefsCache(NSDictionary *dict) {
-    if (![dict isKindOfClass:[NSDictionary class]] || !dict.count) return;
+    // ★ 先做一次原子快照：入参可能是个即将被别的线程释放的指针。
+    //   copy 之后枚举的就是我们自己的对象，绝不会变成僵尸。
+    NSDictionary *src = nil;
     @try {
-        // 源先拷一份：即使调用方传进来的就是缓存本体，也不会边枚举边改
-        NSDictionary *src = [dict copy];
-        [JBCacheLock() lock];
-        NSMutableDictionary *merged = gPrefsCache ? [gPrefsCache mutableCopy]
-                                                 : [NSMutableDictionary dictionary];
-        [JBCacheLock() unlock];
-        if (merged == src) return;   // 同一对象，没什么可并的
+        id raw = dict;
+        if (![raw isKindOfClass:[NSDictionary class]]) return;
+        src = [raw copy];
+    } @catch (id e) { return; }
+    if (!src.count) return;
+
+    [JBCacheLock() lock];
+    if (!gPrefsCache) gPrefsCache = [NSMutableDictionary dictionary];
+    @try {
         for (id k in src) {
             id v = src[k];
-            if (!k || !v || ![k isKindOfClass:[NSString class]]) continue;
-            merged[k] = v;
+            if (k) gPrefsCache[k] = v ?: [NSNull null];
         }
         double v = JBVersionOf(src);
-        [JBCacheLock() lock];
-        gPrefsCache = merged;
         if (v > gPrefsCacheVersion) gPrefsCacheVersion = v;
-        [JBCacheLock() unlock];
     } @catch (id e) {
-        JBLogForce(@"合并设置异常（已忽略）: %@", e);
+        // 任何意外都不许把设置 App 带走
     }
+    [JBCacheLock() unlock];
 }
 
 void JBMergeSharedCache(NSString *key, id value) {

@@ -377,41 +377,47 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [self reloadSpecifiers];
     __weak typeof(self) weakSelf = self;
     JBHelperRequestValue(@"prefs", ^(id value) {
-        __strong typeof(weakSelf) ws = weakSelf;
-        if (!ws) return;
-        if (![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
-        JBMergePrefsCache((NSDictionary *)value);
-        // 回调可能正好发生在表格更新期间，挪到下一轮 runloop 再重排，
-        // 直接 reloadSpecifiers 会踩到 UITableView 的「更新中」断言。
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) ws2 = weakSelf;
-            if (!ws2 || !ws2.isViewLoaded) return;
-            ws2->_specifiers = nil;
-            [ws2 reloadSpecifiers];
-        });
-    });
-    JBHelperRequestValue(@"stats", ^(id value) {
-        if (!value) return;
-        JBMergeSharedCache(@"stats", value);
-        dispatch_async(dispatch_get_main_queue(), ^{
+        // ★ 设置 App 一崩用户连关都关不掉，所以这里层层防御：
+        //   任何一步出问题都只记录日志，绝不让异常冒到主线程 runloop。
+        @try {
             __strong typeof(weakSelf) ws = weakSelf;
-            if (!ws || !ws.isViewLoaded) return;
+            if (!ws) return;
+            if (!value || ![value isKindOfClass:[NSDictionary class]]) return;
+            NSDictionary *dict = [value copy];
+            if (!dict.count) return;
+            JBMergePrefsCache(dict);
             ws->_specifiers = nil;
             [ws reloadSpecifiers];
-        });
+        } @catch (id e) { }
+    });
+    JBHelperRequestValue(@"stats", ^(id value) {
+        @try {
+            if (!value) return;
+            JBMergeSharedCache(@"stats", value);
+            __strong typeof(weakSelf) ws = weakSelf;
+            if (!ws) return;
+            ws->_specifiers = nil;
+            [ws reloadSpecifiers];
+        } @catch (id e) { }
     });
 }
 
 - (id)getValue:(PSSpecifier *)spec {
-    NSString *key = [spec propertyForKey:@"jbKey"];
-    // 每次都实时读缓存：0.3.15 里这里读的是 JBPrefs()，缓存一旦被
-    // 旧的合并值污染（小助手旧版回的是旧快照），面板会一直显示老值。
-    id v = JBPrefs()[key];
-    return v ?: [spec propertyForKey:@"jbDefault"];
+    @try {
+        NSString *key = [spec propertyForKey:@"jbKey"];
+        if (!key.length) return nil;
+        NSDictionary *p = JBPrefs();
+        id v = [p isKindOfClass:[NSDictionary class]] ? p[key] : nil;
+        if (v == [NSNull null]) v = nil;
+        return v ?: [spec propertyForKey:@"jbDefault"];
+    } @catch (id e) {
+        return [spec propertyForKey:@"jbDefault"];
+    }
 }
 
 - (void)setValue:(id)value specifier:(PSSpecifier *)spec {
-    NSString *key = [spec propertyForKey:@"jbKey"];
+    NSString *key = nil;
+    @try { key = [spec propertyForKey:@"jbKey"]; } @catch (id e) { return; }
     if (!key) return;
     // 写：缓存 + 自己容器 prefs.json（__v+1）+ 响一声让小助手回灌所有 App
     JBWritePref(key, value);

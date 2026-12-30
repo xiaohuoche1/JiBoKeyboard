@@ -87,6 +87,15 @@ void JBHelperRequestValue(NSString *key, void (^handler)(id _Nullable value));
 /// 小助手侧开启应答（在 Helper 的 %ctor 里调一次）
 void JBHelperServeStart(void);
 
+// ---------- 全局层（CFPreferences AnyUser，唯一跨进程共享通道） ----------
+// ★ 由小助手（SpringBoard，无沙盒）写入，任何 App 都能读到同一份。
+//   这是解决「设置改了别的 App 不生效」的核心，且不依赖任何文件权限。
+extern NSString *const JBGlobalPrefsDomain;
+NSDictionary * _Nullable JBReadGlobalPrefsDomain(void);
+BOOL JBWriteGlobalPrefsDomain(NSDictionary * _Nullable dict);
+/// 当前配置版本号（全局层优先）
+double JBGlobalPrefsVersion(void);
+
 /// 品牌色：蓝紫渐变主色 + 橙色点缀
 UIColor *JBPrimaryColor(void);   // 蓝紫
 UIColor *JBAccentColor(void);    // 橙
