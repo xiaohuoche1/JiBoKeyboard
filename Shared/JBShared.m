@@ -86,9 +86,17 @@ static BOOL JBDirWritable(NSString *dir) {
 
 /// 本进程私有且一定能写的目录。沙盒 App 拿到的是 <容器>/Documents/JiBoKeyboard，
 /// SpringBoard 拿到的是 /var/mobile/Library/JiBoKeyboard（它也写得进）。
+/// 目录选定的那一瞬间，日志系统自己也依赖 JBPrivateDir。
+/// 0.3.19 真机崩溃：JBPrivateDir 的 once 块里调 JBLogForce →
+/// JBSharedPath → JBPrivateDir → dispatch_once 重入 →
+/// "BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively" → 设置页闪退。
+/// 用这个开关把「初始化中」的日志彻底掐掉。
+static BOOL gDirInitializing = NO;
+
 NSString *JBPrivateDir(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        gDirInitializing = YES;
         NSMutableArray<NSString *> *cands = [NSMutableArray array];
         // 全局目录排第一：能写的进程（SpringBoard / Filza / 设置页越狱环境）就共用一份
         [cands addObjectsFromArray:JBGlobalDirList()];
@@ -103,9 +111,9 @@ NSString *JBPrivateDir(void) {
             if (!dir.length) continue;
             if (JBDirWritable(dir)) { gSharedDir = [dir copy]; break; }
         }
-        if (!gSharedDir) gSharedDir = NSTemporaryDirectory();
-        // 诊断：把最终选中的目录写进日志，便于判定沙盒行为
-        // （设置 App 是系统应用，容器路径和其它 App 不同，必须能一眼看出）
+        if (!gSharedDir) gSharedDir = [NSTemporaryDirectory() copy];
+        gDirInitializing = NO;
+        // 诊断：把最终选中的目录写进日志（此时递归开关已复位）
         JBLogForce(@"目录选定 pid=%d proc=%@ dir=%@",
                    (int)getpid(), NSProcessInfo.processInfo.processName, gSharedDir);
     });
@@ -186,6 +194,9 @@ double JBGlobalPrefsVersion(void) {
 
 NSString *JBSharedDir(void) { return JBPrivateDir(); }
 NSString *JBSharedPath(NSString *name) {
+    if (gDirInitializing) {   // 目录初始化中：不许再进 dispatch_once
+        return [NSTemporaryDirectory() stringByAppendingPathComponent:name ?: @"jb.tmp"];
+    }
     return [JBPrivateDir() stringByAppendingPathComponent:name];
 }
 
@@ -221,7 +232,7 @@ static void JBLogInternal(BOOL force, NSString *msg) {
         // ★ 读 debugLog 开关会走 JBPrefs() → 目录初始化 → 可能再次走到日志，
         //   所以在「首行日志之前的极早期」直接跳过开关判断，避免递归。
         static BOOL sInLog = NO;
-        if (sInLog) return;
+        if (sInLog || gDirInitializing) return;
         if (!force) {
             sInLog = YES;
             BOOL dbg = JBBoolPref(@"debugLog", NO);
