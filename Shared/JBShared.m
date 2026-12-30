@@ -3,12 +3,27 @@
 
 NSString *const JBPrefsDomain = @"com.jibo.jibokeyboard";
 NSString *const JBSharedStore = @"com.jibo.jibokeyboard.shared";
+NSString *const JBSharedStoreChangedNotif = @"com.jibo.jibokeyboard/sharedChanged";
 NSString *const JBPrefsChangedNotif = @"com.jibo.jibokeyboard/prefsChanged";
+
+static NSMutableDictionary *gPrefsCache = nil;
+static NSMutableDictionary *gSharedCache = nil;
+static NSLock *gCacheLock = nil;
+
+static NSLock *JBCacheLock(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gCacheLock = [[NSLock alloc] init]; });
+    return gCacheLock;
+}
 
 static NSString *gSharedDir = nil;
 static NSLock *gLogLock = nil;
 
 id JBSharedGet(NSString *key) {
+    [JBCacheLock() lock];
+    id cached = gSharedCache[key];
+    [JBCacheLock() unlock];
+    if (cached) return cached;
     @try {
         CFPreferencesAppSynchronize((__bridge CFStringRef)JBSharedStore);
         CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
@@ -18,12 +33,23 @@ id JBSharedGet(NSString *key) {
 }
 
 void JBSharedSet(NSString *key, id obj) {
+    if (!key.length) return;
+    [JBCacheLock() lock];
+    if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
+    if (obj) gSharedCache[key] = obj; else [gSharedCache removeObjectForKey:key];
+    NSDictionary *snapshot = [gSharedCache copy];
+    [JBCacheLock() unlock];
     @try {
         CFPreferencesSetAppValue((__bridge CFStringRef)key,
                                  (__bridge CFPropertyListRef)obj,
                                  (__bridge CFStringRef)JBSharedStore);
         CFPreferencesAppSynchronize((__bridge CFStringRef)JBSharedStore);
     } @catch (id e) {}
+    // 载荷广播：验证码/统计这类数据也不再受各 App 容器隔离影响
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)JBSharedStoreChangedNotif, NULL,
+        (__bridge CFDictionaryRef)snapshot, YES);
 }
 
 static BOOL JBDirWritable(NSString *dir) {
@@ -97,7 +123,20 @@ void JBLog(NSString *format, ...) {
     JBLogInternal(NO, msg);
 }
 
-NSDictionary *JBPrefs(void) {
+
+/// 全局配置副本（SpringBoard 小助手有权限写，各 App 沙盒读不到自己的容器时靠它）
+static NSArray<NSString *> *JBPrefsFileCandidates(void) {
+    return @[@"/var/mobile/Library/JiBoKeyboard/prefs.json",
+             @"/var/jb/var/mobile/Library/JiBoKeyboard/prefs.json"];
+}
+
+static NSDictionary *JBLoadPrefsFromStores(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in JBPrefsFileCandidates()) {
+        if (![fm isReadableFileAtPath:p]) continue;
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+        if (d.count) return d;
+    }
     @try {
         CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
         NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(
@@ -105,18 +144,99 @@ NSDictionary *JBPrefs(void) {
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
         if (d.count) return d;
     } @catch (id e) {}
-    // 文件兜底：rootless / roothide / 普通路径都试一遍
-    NSArray<NSString *> *paths = @[
-        @"/var/mobile/Library/Preferences/com.jibo.jibokeyboard.plist",
-        @"/var/jb/var/mobile/Library/Preferences/com.jibo.jibokeyboard.plist",
-        [NSHomeDirectory() stringByAppendingPathComponent:
-            @"Library/Preferences/com.jibo.jibokeyboard.plist"],
-    ];
-    for (NSString *p in paths) {
+    for (NSString *p in @[@"/var/mobile/Library/Preferences/com.jibo.jibokeyboard.plist",
+                          @"/var/jb/var/mobile/Library/Preferences/com.jibo.jibokeyboard.plist",
+                          [NSHomeDirectory() stringByAppendingPathComponent:
+                              @"Library/Preferences/com.jibo.jibokeyboard.plist"]]) {
         NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
         if (d.count) return d;
     }
     return @{};
+}
+
+/// 把当前配置落一份到全局文件（只有 SpringBoard 小助手这类有权限的进程能成功）
+static void JBPersistPrefsToGlobalFile(NSDictionary *d) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in JBPrefsFileCandidates()) {
+        NSString *dir = [p stringByDeletingLastPathComponent];
+        if (![fm isWritableFileAtPath:dir]) continue;
+        if ([d writeToFile:p atomically:YES]) return;
+    }
+}
+
+/// 收到别的进程发来的偏好载荷：整份替换缓存，本进程立刻用上新值
+static void JBPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
+                                   CFStringRef name, const void *object,
+                                   CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object;
+    if (!userInfo) return;
+    NSDictionary *d = (__bridge NSDictionary *)userInfo;
+    if (![d isKindOfClass:[NSDictionary class]] || !d.count) return;
+    [JBCacheLock() lock];
+    gPrefsCache = [d mutableCopy];
+    [JBCacheLock() unlock];
+    // SpringBoard 小助手这类有权限的进程顺手落盘，
+    // 让「某个 App 改的配置」在别的 App 冷启动时也能读到。
+    JBPersistPrefsToGlobalFile(d);
+}
+
+/// 共享数据（验证码/草稿/统计/前台）的载荷通知
+static void JBSharedChangedCallback(CFNotificationCenterRef center, void *observer,
+                                    CFStringRef name, const void *object,
+                                    CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object;
+    if (!userInfo) return;
+    NSDictionary *d = (__bridge NSDictionary *)userInfo;
+    if (![d isKindOfClass:[NSDictionary class]] || !d.count) return;
+    [JBCacheLock() lock];
+    if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
+    for (id k in d) gSharedCache[k] = d[k];
+    [JBCacheLock() unlock];
+}
+
+__attribute__((constructor)) static void JBSharedBootstrap(void) {
+    JBCacheLock();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        JBPrefsChangedCallback, (__bridge CFStringRef)JBPrefsChangedNotif, NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        JBSharedChangedCallback, (__bridge CFStringRef)JBSharedStoreChangedNotif, NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+}
+
+NSDictionary *JBPrefs(void) {
+    [JBCacheLock() lock];
+    NSDictionary *cached = gPrefsCache;
+    [JBCacheLock() unlock];
+    if (cached) return cached;
+    NSDictionary *loaded = JBLoadPrefsFromStores();
+    [JBCacheLock() lock];
+    if (!gPrefsCache) gPrefsCache = [loaded mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSDictionary *out = gPrefsCache;
+    [JBCacheLock() unlock];
+    return out;
+}
+
+void JBSetPrefValue(NSString *key, id value) {
+    if (!key.length) return;
+    [JBCacheLock() lock];
+    if (!gPrefsCache) gPrefsCache = [NSMutableDictionary dictionary];
+    if (value) gPrefsCache[key] = value; else [gPrefsCache removeObjectForKey:key];
+    NSDictionary *snapshot = [gPrefsCache copy];
+    [JBCacheLock() unlock];
+
+    @try {
+        CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                                 (__bridge CFPropertyListRef)value,
+                                 (__bridge CFStringRef)JBPrefsDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
+    } @catch (id e) {}
+    JBPersistPrefsToGlobalFile(snapshot);
+    // 带上整份配置广播：别的 App 里的键盘不用读文件也能立刻同步
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)JBPrefsChangedNotif, NULL,
+        (__bridge CFDictionaryRef)snapshot, YES);
 }
 
 BOOL JBBoolPref(NSString *key, BOOL def) {

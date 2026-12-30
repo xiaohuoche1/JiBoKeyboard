@@ -4,7 +4,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = JiBoKeyboard JiBoKeyboardHelper
 
-JiBoKeyboard_FILES = Keyboard/Tweak.x Keyboard/Panels.m Keyboard/Skin.m Keyboard/JBDoodleView.m Shared/JBShared.m
+JiBoKeyboard_FILES = Keyboard/Tweak.x Keyboard/Panels.m Keyboard/Skin.m Keyboard/JBDoodleView.m Shared/JBShared.m Shared/JBPet.m
 JiBoKeyboard_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 JiBoKeyboard_FRAMEWORKS = UIKit Vision QuartzCore
 

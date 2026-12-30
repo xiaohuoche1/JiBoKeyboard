@@ -3,7 +3,7 @@ TARGET = iphone:clang:latest:15.0
 include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = JiBoKeyboardPrefs
-JiBoKeyboardPrefs_FILES = Prefs.m ../Shared/JBShared.m
+JiBoKeyboardPrefs_FILES = Prefs.m ../Shared/JBShared.m ../Shared/JBPet.m
 JiBoKeyboardPrefs_INSTALL_PATH = /Library/PreferenceBundles
 JiBoKeyboardPrefs_FRAMEWORKS = UIKit
 JiBoKeyboardPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations

@@ -2,6 +2,7 @@
 #import "Preferences/PSListController.h"
 #import "Preferences/PSSpecifier.h"
 #import "../Shared/JBShared.h"
+#import "../Shared/JBPet.h"
 
 // 季伯键盘设置页：设置 → 季伯键盘
 
@@ -9,20 +10,39 @@ static NSString *const JBAuthorRepo = @"https://xiaohuoche1.github.io/jibo-repo/
 static const NSInteger JBQQGroupUin = 934601686;
 
 static void JBWritePref(NSString *key, id value) {
-    CFPreferencesSetAppValue((__bridge CFStringRef)key,
-                             (__bridge CFPropertyListRef)value,
-                             (__bridge CFStringRef)JBPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
-    JBPostPrefsChanged();
+    // 写缓存 + 全局文件 + 带载荷的 Darwin 广播：App 里的键盘立刻同步
+    JBSetPrefValue(key, value);
 }
 
 #pragma mark - 按钮排序
 
 /// 与 Tweak.x 里 JBTabs() 的 id/显示名保持一致
 static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
-    return @[@[@"quick", @"快捷"], @[@"code", @"验证码"], @[@"ocr", @"取字"],
-             @[@"meme", @"表情"], @[@"draft", @"草稿"], @[@"typo", @"错字"],
-             @[@"special", @"专用"], @[@"doodle", @"涂鸦"], @[@"skin", @"美化"]];
+    // id / 设置页标题 / 功能开关 key
+    return @[@[@"quick",   @"快捷输入码",                 @"featShortcut"],
+             @[@"code",    @"验证码 / 取件码",            @"featCode"],
+             @[@"ocr",     @"取字（图片转文字）",          @"featOCR"],
+             @[@"meme",    @"表情（大字生成）",            @"featMeme"],
+             @[@"draft",   @"草稿保险箱",                 @"featDraft"],
+             @[@"typo",    @"错别字检查",                 @"featTypo"],
+             @[@"special", @"小键盘（车牌/金额/日期）",     @"featSpecial"],
+             @[@"doodle",  @"涂鸦板",                    @"featDoodle"],
+             @[@"skin",    @"美化（工具条配色）",          @"featSkin"]];
+}
+
+/// 已保存的自定义顺序 + 表里新增但没存过的项（补在末尾）
+static NSArray<NSString *> *JBSavedChipOrder(void) {
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    id saved = JBPrefs()[@"chipOrder"];
+    if ([saved isKindOfClass:[NSArray class]]) {
+        for (NSString *tid in (NSArray *)saved) {
+            for (NSArray<NSString *> *row in JBChipTable())
+                if ([row[0] isEqualToString:tid] && ![ids containsObject:tid]) [ids addObject:tid];
+        }
+    }
+    for (NSArray<NSString *> *row in JBChipTable())
+        if (![ids containsObject:row[0]]) [ids addObject:row[0]];
+    return ids;
 }
 
 @interface JBChipOrderController : UITableViewController
@@ -38,18 +58,7 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave
                                                       target:self action:@selector(saveOrder)];
-    // 默认顺序 → 叠加已保存顺序 → 新按钮补在末尾
-    NSMutableArray<NSString *> *ids = [NSMutableArray array];
-    id saved = JBPrefs()[@"chipOrder"];
-    if ([saved isKindOfClass:[NSArray class]]) {
-        for (NSString *tid in (NSArray *)saved) {
-            for (NSArray<NSString *> *row in JBChipTable())
-                if ([row[0] isEqualToString:tid] && ![ids containsObject:tid]) [ids addObject:tid];
-        }
-    }
-    for (NSArray<NSString *> *row in JBChipTable())
-        if (![ids containsObject:row[0]]) [ids addObject:row[0]];
-    self.ids = ids;
+    self.ids = [JBSavedChipOrder() mutableCopy];
 }
 
 - (void)saveOrder {
@@ -137,6 +146,40 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
 @interface JiBoKeyboardRootController : PSListController
 @end
 
+#pragma mark - 小宠物形象选择
+
+@interface JBPetPickerController : UITableViewController
+@end
+
+@implementation JBPetPickerController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"小宠物形象";
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)JBPetTable().count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"petCell"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                   reuseIdentifier:@"petCell"];
+    NSArray<NSString *> *row = JBPetTable()[ip.row];
+    c.textLabel.text = row[1];
+    c.detailTextLabel.text = row[2];
+    c.imageView.image = JBPetImage(row[0], NO);   // 与工具条同一套矢量画法
+    c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    c.accessoryType = [row[0] isEqualToString:JBPetKind()] ? UITableViewCellAccessoryCheckmark
+                                                           : UITableViewCellAccessoryNone;
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    JBWritePref(@"petKind", JBPetTable()[ip.row][0]);
+    [tv reloadData];
+    [self.navigationController popViewControllerAnimated:YES];
+}
+@end
+
 @implementation JiBoKeyboardRootController
 
 - (PSSpecifier *)switchSpec:(NSString *)name key:(NSString *)key def:(BOOL)def {
@@ -209,8 +252,8 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
     [specs addObject:[self group:@"季伯键盘" footer:[self statsHeaderText]]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
 
-    [specs addObject:[self group:@"工具条按钮" footer:@"关掉某一项，键盘上对应的胶囊按钮就不出现（排查问题也可以这样一项项关）。"]];
-    [specs addObject:[self switchSpec:@"快捷输入码" key:@"featShortcut" def:YES]];
+    [specs addObject:[self group:@"工具条按钮"
+        footer:@"这里的顺序 = 键盘上胶囊的顺序，在「按钮顺序」里拖动就会一起变。关掉某一项，键盘上对应的胶囊就不出现。"]];
     PSSpecifier *edit = [PSSpecifier preferenceSpecifierNamed:@"编辑快捷输入码" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     edit->action = @selector(openShortcutEditor);
@@ -219,16 +262,16 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     order->action = @selector(openChipOrder);
     [specs addObject:order];
-    [specs addObject:[self switchSpec:@"验证码 / 取件码" key:@"featCode" def:YES]];
-    [specs addObject:[self switchSpec:@"取字（图片转文字）" key:@"featOCR" def:YES]];
-    [specs addObject:[self switchSpec:@"表情（大字生成）" key:@"featMeme" def:YES]];
-    [specs addObject:[self switchSpec:@"草稿保险箱" key:@"featDraft" def:YES]];
-    [specs addObject:[self switchSpec:@"错别字检查" key:@"featTypo" def:YES]];
-    [specs addObject:[self switchSpec:@"小键盘（车牌/金额/日期）" key:@"featSpecial" def:YES]];
-    [specs addObject:[self switchSpec:@"涂鸦板" key:@"featDoodle" def:YES]];
+    // 开关按用户自定义顺序排，和工具条一致
+    for (NSString *tid in JBSavedChipOrder()) {
+        for (NSArray<NSString *> *row in JBChipTable()) {
+            if (![row[0] isEqualToString:tid]) continue;
+            [specs addObject:[self switchSpec:row[1] key:row[2] def:YES]];
+            break;
+        }
+    }
 
     [specs addObject:[self group:@"外观与美化" footer:@"只改季伯工具条和面板的颜色，改不了微信输入法自己的按键。也可以直接在键盘上点「美化」边看边调。"]];
-    [specs addObject:[self switchSpec:@"美化（工具条配色）" key:@"featSkin" def:YES]];
     PSSpecifier *theme = [PSSpecifier preferenceSpecifierNamed:@"配色主题" target:self
         set:@selector(setValue:specifier:) get:@selector(getValue:)
         detail:nil cell:PSLinkListCell edit:nil];
@@ -253,20 +296,10 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
 
     [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。形象可以随时换（键盘上长按小宠物也能换下一只）。"]];
     [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
-    PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:@"小宠物形象" target:self
-        set:@selector(setValue:specifier:) get:@selector(getValue:)
-        detail:nil cell:PSLinkListCell edit:nil];
-    [pet setProperty:@"petKind" forKey:@"jbKey"];
-    [pet setProperty:@"alien" forKey:@"jbDefault"];
-    [pet setProperty:@[@"alien", @"cat", @"dog", @"rabbit", @"panda", @"dino", @"penguin", @"chick"]
-              forKey:@"values"];
-    [pet setProperty:@[@"小外星人（默认）", @"小猫", @"小狗", @"小兔", @"熊猫", @"小恐龙", @"企鹅", @"小鸡"]
-              forKey:@"titles"];
-    [pet setProperty:@[@"alien", @"cat", @"dog", @"rabbit", @"panda", @"dino", @"penguin", @"chick"]
-              forKey:@"validValues"];
-    [pet setProperty:@[@"小外星人（默认）", @"小猫", @"小狗", @"小兔", @"熊猫", @"小恐龙", @"企鹅", @"小鸡"]
-              forKey:@"validTitles"];
-    [pet setProperty:JBPrefsDomain forKey:@"defaults"];
+    PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:
+            [NSString stringWithFormat:@"小宠物形象（%@）", JBPetName(JBPetKind())]
+        target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    pet->action = @selector(openPetPicker);
     [specs addObject:pet];
     [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
 
@@ -306,6 +339,11 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
 - (void)setValue:(id)value specifier:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"jbKey"];
     if (key) JBWritePref(key, value);
+}
+
+- (void)openPetPicker {
+    JBPetPickerController *c = [[JBPetPickerController alloc] initWithStyle:UITableViewStyleGrouped];
+    [self.navigationController pushViewController:c animated:YES];
 }
 
 - (void)openChipOrder {

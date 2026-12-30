@@ -18,8 +18,12 @@ NSString *JBSharedPath(NSString *name);
 void JBLogForce(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 void JBLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 
-/// 偏好读取：CFPreferences 为主，plist 文件兜底（扩展沙盒下 CFPreferences 可能读不到）。
+/// 偏好读取：进程内缓存（由 Darwin 通知载荷实时刷新）为主，
+/// 冷启动时依次读全局 prefs.json / CFPreferences / 容器内 plist。
 NSDictionary *JBPrefs(void);
+/// 写一个偏好：更新缓存 + CFPreferences + 全局文件（能写就写）+ 广播带载荷的
+/// Darwin 通知，这样别的 App 里的键盘立刻拿到新值，不用等它重启。
+void JBSetPrefValue(NSString *key, id _Nullable value);
 BOOL JBBoolPref(NSString *key, BOOL def);
 double JBDoublePref(NSString *key, double def);
 NSString * _Nullable JBStringPref(NSString *key);
@@ -35,6 +39,7 @@ BOOL JBWriteJSON(NSString *name, id obj);
 /// 为什么不用文件：沙盒 App 写不进 /var/mobile/Library，各写各的容器就互相看不见
 /// （验证码面板一直空、设置页统计一直 0 都是这个原因）。文件只当兜底。
 extern NSString *const JBSharedStore;
+extern NSString *const JBSharedStoreChangedNotif;
 id _Nullable JBSharedGet(NSString *key);
 void JBSharedSet(NSString *key, id _Nullable obj);
 

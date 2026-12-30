@@ -23,11 +23,8 @@ static UIColor *JBTextColor(UIView *v) {
 }
 
 static void JBWritePref(NSString *key, id value) {
-    CFPreferencesSetAppValue((__bridge CFStringRef)key,
-                             (__bridge CFPropertyListRef)value,
-                             (__bridge CFStringRef)JBPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)JBPrefsDomain);
-    JBPostPrefsChanged();
+    // 写缓存 + 全局文件 + 带载荷的 Darwin 广播：别的 App 的键盘立刻同步
+    JBSetPrefValue(key, value);
 }
 
 @interface JBKeyboardManager (Panels)
