@@ -514,10 +514,6 @@ static UIImage *JBPetImage(BOOL excited) {
     self.hidingKeyboard = NO;
     self.visible = YES;
     self.keyboardFrame = frame;
-    if (JBBoolPref(@"legacyHostMode", NO)) {
-        [self attachToHostWithKeyboardFrame:frame];
-        return;
-    }
     [self startTimer];
     [self tick];
     if (self.openTab) [self layoutPanelOverlay];   // 切表情键盘/换输入法时键盘高度会变
@@ -574,14 +570,8 @@ static UIImage *JBPetImage(BOOL excited) {
             [self.toolbar removeFromSuperview]; self.toolbar = nil;
             [self.chips removeAllObjects];
             [self.badges removeAllObjects];
-            if (JBBoolPref(@"legacyHostMode", NO) && self.keyboardVisible) {
-                [self attachToHostWithKeyboardFrame:self.keyboardFrame];
-                UIResponder *r = self.currentResponder;
-                if (r && r.isFirstResponder) [r reloadInputViews];
-            } else {
-                UIResponder *r = self.currentResponder;
-                if (r && r.isFirstResponder) [r reloadInputViews];
-            }
+            UIResponder *r = self.currentResponder;
+            if (r && r.isFirstResponder) [r reloadInputViews];
         } @catch (id e) { JBLog(@"reloadPrefs 异常: %@", e); }
     });
 }
@@ -1291,7 +1281,6 @@ static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original)
                        NSStringFromClass(responder.class), original != nil);
         }
         if (!JBShouldRunInProcess()) return original;
-        if (JBBoolPref(@"legacyHostMode", NO)) return original; // 旧宿主窗口模式走通知挂载
         if (!JBBoolPref(@"enabled", YES)) return original;       // 总开关关：原样返回
         BOOL secure = [responder respondsToSelector:@selector(isSecureTextEntry)] &&
                       [(id)responder isSecureTextEntry];

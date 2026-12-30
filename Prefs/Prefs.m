@@ -128,29 +128,26 @@ static void JBWritePref(NSString *key, id value) {
     if (_specifiers) return _specifiers;
     NSMutableArray *specs = [NSMutableArray array];
 
+    // 顺序按键盘上工具条的胶囊排：关掉哪一项，那个按钮就不出现
     [specs addObject:[self group:@"季伯键盘" footer:[self statsHeaderText]]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
 
-    [specs addObject:[self group:@"效率" footer:nil]];
+    [specs addObject:[self group:@"工具条按钮" footer:@"关掉某一项，键盘上对应的胶囊按钮就不出现（排查问题也可以这样一项项关）。"]];
     [specs addObject:[self switchSpec:@"快捷输入码" key:@"featShortcut" def:YES]];
     PSSpecifier *edit = [PSSpecifier preferenceSpecifierNamed:@"编辑快捷输入码" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     edit->action = @selector(openShortcutEditor);
     [specs addObject:edit];
-    [specs addObject:[self switchSpec:@"验证码 / 取件码一键填" key:@"featCode" def:YES]];
-    [specs addObject:[self switchSpec:@"复制图片提取文字" key:@"featOCR" def:YES]];
+    [specs addObject:[self switchSpec:@"验证码 / 取件码" key:@"featCode" def:YES]];
+    [specs addObject:[self switchSpec:@"取字（图片转文字）" key:@"featOCR" def:YES]];
+    [specs addObject:[self switchSpec:@"表情（大字生成）" key:@"featMeme" def:YES]];
     [specs addObject:[self switchSpec:@"草稿保险箱" key:@"featDraft" def:YES]];
     [specs addObject:[self switchSpec:@"错别字检查" key:@"featTypo" def:YES]];
-    [specs addObject:[self switchSpec:@"专用小键盘（车牌/金额/日期）" key:@"featSpecial" def:YES]];
+    [specs addObject:[self switchSpec:@"小键盘（车牌/金额/日期）" key:@"featSpecial" def:YES]];
+    [specs addObject:[self switchSpec:@"涂鸦板" key:@"featDoodle" def:YES]];
 
-    [specs addObject:[self group:@"创作" footer:nil]];
-    [specs addObject:[self switchSpec:@"大字表情生成" key:@"featMeme" def:YES]];
-    [specs addObject:[self switchSpec:@"手写涂鸦板" key:@"featDoodle" def:YES]];
-    [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
-
-    [specs addObject:[self group:@"外观"
-        footer:@"工具条配色只作用于季伯工具条和展开面板（系统键盘层改不了微信输入法按键本身，改个颜色也行）。五套主题：蓝紫/深空灰/青蓝/粉白/橙红，也可在工具条「美化」面板里点选，即时生效；背景图填图片完整路径，如 /var/mobile/Library/JiBoKeyboard/bg.png"]];
-    [specs addObject:[self switchSpec:@"工具条配色" key:@"featSkin" def:YES]];
+    [specs addObject:[self group:@"外观与美化" footer:@"只改季伯工具条和面板的颜色，改不了微信输入法自己的按键。也可以直接在键盘上点「美化」边看边调。"]];
+    [specs addObject:[self switchSpec:@"美化（工具条配色）" key:@"featSkin" def:YES]];
     PSSpecifier *theme = [PSSpecifier preferenceSpecifierNamed:@"配色主题" target:self
         set:@selector(setValue:specifier:) get:@selector(getValue:)
         detail:nil cell:PSLinkListCell edit:nil];
@@ -164,32 +161,33 @@ static void JBWritePref(NSString *key, id value) {
     [theme setProperty:@[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"] forKey:@"validTitles"];
     [theme setProperty:JBPrefsDomain forKey:@"defaults"];
     [specs addObject:theme];
-    [specs addObject:[self switchSpec:@"深色模式自动深空灰" key:@"skinDarkAuto" def:YES]];
+    [specs addObject:[self switchSpec:@"深色模式自动换深空灰" key:@"skinDarkAuto" def:YES]];
     [specs addObject:[self sliderSpec:@"面板圆角" key:@"skinCornerRadius" min:0 max:20 def:12]];
     [specs addObject:[self sliderSpec:@"工具条透明度" key:@"skinOpacity" min:0.3 max:1.0 def:0.92]];
     [specs addObject:[self sliderSpec:@"字体大小" key:@"skinFontScale" min:0.8 max:1.4 def:1.0]];
     [specs addObject:[self editSpec:@"背景图路径" key:@"skinBgImagePath"
                         placeholder:@"/var/mobile/Library/JiBoKeyboard/bg.png"]];
 
-    [specs addObject:[self group:@"高级"
+    [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。"]];
+    [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
+    [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
+
+    [specs addObject:[self group:@"数据与日志"
         footer:[NSString stringWithFormat:
-            @"每个功能可单独关（隔离排查）。日志：%@/JiBoKeyboard.log\n"
-            @"工具条不出现时，把日志里「季伯键盘本体加载」和「accessory attach」两行发给季伯腾。",
+            @"日志：%@/JiBoKeyboard.log\n工具条不出现时，把日志里「本体 ctor 进入」「首个 inputAccessoryView 回调」两行发给季伯腾。",
             JBSharedDir()]]];
-    [specs addObject:[self switchSpec:@"旧宿主窗口模式（实验）" key:@"legacyHostMode" def:NO]];
     [specs addObject:[self switchSpec:@"调试日志" key:@"debugLog" def:NO]];
     [specs addObject:[self buttonSpec:@"清空草稿" action:@selector(clearDrafts)]];
     [specs addObject:[self buttonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
-    [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
 
     [specs addObject:[self group:@"关于与支持"
-        footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者/维护者：季伯腾", JBAuthorRepo]]];
-    [specs addObject:[self buttonSpec:@"打开季伯软件源（添加到 Sileo / Zebra）"
-                               action:@selector(openAuthorRepo)]];
-    [specs addObject:[self buttonSpec:@"复制软件源地址" action:@selector(copyAuthorRepo)]];
+        footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者 / 维护者：季伯腾", JBAuthorRepo]]];
     [specs addObject:[self buttonSpec:@"赞助一下（喝杯饮料）" action:@selector(showSponsor)]];
     [specs addObject:[self buttonSpec:[NSString stringWithFormat:@"加入 QQ 群（%ld）", (long)JBQQGroupUin]
                                action:@selector(joinQQGroup)]];
+    // 软件源入口固定在本页最后一个
+    [specs addObject:[self buttonSpec:@"打开季伯软件源（Sileo / Zebra）"
+                               action:@selector(openAuthorRepo)]];
 
     _specifiers = specs;
     return _specifiers;
@@ -264,11 +262,6 @@ static void JBWritePref(NSString *key, id value) {
     [app openURL:url options:@{} completionHandler:^(BOOL ok) {
         if (!ok) [weakSelf tryStoreLink:links index:i + 1];
     }];
-}
-
-- (void)copyAuthorRepo {
-    [UIPasteboard generalPasteboard].string = JBAuthorRepo;
-    [self alertText:[@"源地址已复制：\n" stringByAppendingString:JBAuthorRepo]];
 }
 
 #pragma mark - 赞助面板
