@@ -1,0 +1,59 @@
+#!/bin/sh
+# 季伯键盘：把本机所有已安装 App 的 bundle id 写进注入过滤。
+#
+# 为什么要在安装时生成：roothide / ElleKit 这类加载器对「没有 Filter」或
+# 「Filter 里只有框架名 com.apple.UIKit」的插件经常直接不注入（0.3.0 真机现象：
+# SpringBoard 小助手能进，宿主 App 一个都没进）。只认显式 App bundle id 时最稳，
+# 所以这里扫一遍设备上所有 App，把完整名单写回插件自己的 Filter/Bundles。
+# 生成失败就保留包里自带的静态名单，不会比原来更差。
+
+LOGDIR=/var/mobile/Library/JiBoKeyboard
+mkdir -p "$LOGDIR" 2>/dev/null
+LOG="$LOGDIR/install.log"
+
+PLIST=""
+for c in /var/jb/Library/MobileSubstrate/DynamicLibraries/JiBoKeyboard.plist \
+         /Library/MobileSubstrate/DynamicLibraries/JiBoKeyboard.plist; do
+    if [ -f "$c" ]; then PLIST="$c"; break; fi
+done
+
+echo "[$(date '+%m-%d %H:%M:%S')] postinst: plist=$PLIST" >> "$LOG"
+[ -n "$PLIST" ] || exit 0
+
+TMP="${PLIST}.tmp"
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    echo '<plist version="1.0">'
+    echo '<dict>'
+    echo '    <key>Filter</key>'
+    echo '    <dict>'
+    echo '        <key>Bundles</key>'
+    echo '        <array>'
+    echo '            <string>com.apple.UIKit</string>'
+    for info in /var/containers/Bundle/Application/*/*.app/Info.plist \
+                /Applications/*.app/Info.plist; do
+        [ -f "$info" ] || continue
+        bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info" 2>/dev/null \
+              | tr -d '[:space:]')
+        [ -n "$bid" ] || continue
+        case "$bid" in
+            *appex*|*Extension*|*extension*) continue ;;
+        esac
+        echo "            <string>$bid</string>"
+    done
+    echo '        </array>'
+    echo '    </dict>'
+    echo '</dict>'
+    echo '</plist>'
+} > "$TMP" 2>/dev/null
+
+if /usr/bin/plutil -lint "$TMP" >/dev/null 2>&1; then
+    mv -f "$TMP" "$PLIST"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst: 过滤名单已写入，App 数=$(grep -c '<string>' "$PLIST")" >> "$LOG"
+else
+    rm -f "$TMP"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst: 生成失败，保留包内静态名单" >> "$LOG"
+fi
+
+exit 0

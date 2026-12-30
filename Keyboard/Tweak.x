@@ -3,7 +3,8 @@
 
 // 季伯键盘本体 0.3.0：系统键盘层路线。
 // 真机已证明 RootHide 注入不进微信输入法键盘扩展 appex，宿主窗口悬浮模式也不稳。
-// 现在注入宿主 App（过滤 com.apple.UIKit），hook 输入框的 inputAccessoryView，
+// 现在注入宿主 App（Filter/Bundles 显式 bundle id 名单，安装时按本机 App 生成；
+// 0.3.0 试过「不写 Filter 全进程注入」，roothide 端一个 App 都没进），hook 输入框的 inputAccessoryView，
 // 把季伯工具条拼在 App 原 accessory 下方、任意键盘（系统/微信输入法）上方。
 // 文字上屏走当前第一响应者的 UITextInput 通道。
 
@@ -1044,7 +1045,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 #pragma mark - 进程自检 + Hook（系统键盘层）
 
-// 过滤是 com.apple.UIKit，几乎每个 App 都会加载；这些进程不挂工具条：
+// 注入过滤是显式 App bundle id 名单（见 JiBoKeyboard.plist，安装时由 postinst 按本机 App 重写）；这些进程不挂工具条：
 // SpringBoard（小助手单独负责）、设置 App、键盘扩展 appex 本身（避免双份）。
 static BOOL JBShouldRunInProcess(void) {
     static BOOL should = NO;
@@ -1061,6 +1062,13 @@ static BOOL JBShouldRunInProcess(void) {
 
 static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original) {
     @try {
+        // 每个进程只写一次：证明 hook 真的被系统调到了（还是没注入/没触发）
+        static BOOL loggedFirstHook = NO;
+        if (!loggedFirstHook) {
+            loggedFirstHook = YES;
+            JBLogForce(@"首个 inputAccessoryView 回调 responder=%@ hadOriginal=%d",
+                       NSStringFromClass(responder.class), original != nil);
+        }
         if (!JBShouldRunInProcess()) return original;
         if (JBBoolPref(@"legacyHostMode", NO)) return original; // 旧宿主窗口模式走通知挂载
         if (!JBBoolPref(@"enabled", YES)) return original;       // 总开关关：原样返回
@@ -1121,12 +1129,19 @@ static void JBPrefsChangedCallback(CFNotificationCenterRef center, void *observe
 %ctor {
     @autoreleasepool {
         @try {
-            // 不加 Filter 全进程注入：没 UIKit 的守护进程、SpringBoard、设置页、appex
-            // 只加载不干活，也不写日志，避免刷满共享日志。
+            // 0.3.1：每个宿主 App 进程无条件写一行「进入」，用来判定 dylib 到底有没有被注入
+            // （0.3.0 真机上一个 App 都没有加载行，无法区分「没注入」和「注入了但早退」）。
+            NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
+            NSString *bundlePath = NSBundle.mainBundle.bundlePath ?: @"";
+            BOOL appLike = bid.length > 0 && ![bundlePath hasSuffix:@".appex"];
             BOOL run = JBShouldRunInProcess();
+            if (appLike) {
+                JBLogForce(@"季伯键盘本体 ctor 进入 app=%@ run=%d dir=%@", bid, (int)run, JBSharedDir());
+            } else if (!run) {
+                return;   // 守护进程/appex：不加载界面、不刷日志
+            }
             if (!run) return;
-            NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"(nil)";
-            JBLogForce(@"季伯键盘本体加载（系统键盘层 0.3.0）app=%@ sharedDir=%@ filter=全进程自检",
+            JBLogForce(@"季伯键盘本体加载（系统键盘层 0.3.1）app=%@ sharedDir=%@ filter=显式 Bundles 名单",
                        bid, JBSharedDir());
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 JBPrefsChangedCallback, (__bridge CFStringRef)JBPrefsChangedNotif,
