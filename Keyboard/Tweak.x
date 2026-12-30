@@ -97,12 +97,14 @@ static NSArray<NSDictionary *> *JBOrderedTabs(void) {
 - (void)layoutChips;                    // 按钮间距/胶囊宽度改了就地重排
 - (NSString *)toolbarSig;               // 哪些胶囊该显示 + 顺序 + 间距的签名
 - (BOOL)syncToolbar;                    // 设置里关了功能后，键盘上立刻把它摘掉
+- (void)askHelperForPrefs;              // 沙盒里读不到设置，直接向小助手要
 - (void)layoutPanelOverlay;
 - (void)showPanelOverlay;
 - (UIWindow *)ensurePanelWindow;
 @property (nonatomic, copy, nullable) NSString *lastSkinSig;
 @property (nonatomic, assign) BOOL statsDirty;              // 统计只标脏，按秒合并落盘
 @property (nonatomic, copy, nullable) NSString *toolbarSigValue;
+@property (nonatomic, assign) NSTimeInterval lastPrefsAsk;
 @property (nonatomic, assign) NSTimeInterval lastStatsFlush;
 - (NSArray<NSDictionary *> *)scanTypos:(NSString *)ctx;
 @end
@@ -503,6 +505,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     self.hidingKeyboard = NO;
     self.visible = YES;
     self.keyboardFrame = frame;
+    [self askHelperForPrefs];                      // 向小助手要最新设置（沙盒读不到文件）
     [self syncToolbar];                            // 设置里刚关掉的功能，键盘一弹就消失
     [self startTimer];
     [self tick];
@@ -686,6 +689,24 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         }
         scroll.contentSize = CGSizeMake(x + 4, kToolbarH);
     } @catch (id e) { JBLog(@"layoutChips 异常: %@", e); }
+}
+
+- (void)askHelperForPrefs {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - self.lastPrefsAsk < 3.0) return;
+    self.lastPrefsAsk = now;
+    __weak typeof(self) weakSelf = self;
+    JBHelperRequestValue(@"prefs", ^(id value) {
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2 || ![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
+        JBMergePrefsCache((NSDictionary *)value);
+        self2.lastSkinSig = nil;
+        [self2 layoutChips];
+        [self2 applySkin];
+        [self2 refreshChipStyles];
+        [self2 syncToolbar];
+        JBLog(@"已从小助手取到设置(%lu 项)", (unsigned long)[(NSDictionary *)value count]);
+    });
 }
 
 - (NSString *)toolbarSig {

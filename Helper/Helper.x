@@ -217,6 +217,7 @@ static void JBForegroundTick(void) {
 }
 
 %ctor {
+    JBHelperServeStart();   // 键盘/设置页会用带载荷通知来要数据
     @autoreleasepool {
         @try {
             JBLogForce(@"季伯键盘小助手加载 process=%@ sharedDir=%@ BBServer=%@",

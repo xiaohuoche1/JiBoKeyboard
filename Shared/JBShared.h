@@ -38,8 +38,22 @@ BOOL JBWriteJSON(NSString *name, id obj);
 /// 宿主 App 读、设置 App 读写，三方都能看见。
 /// 为什么不用文件：沙盒 App 写不进 /var/mobile/Library，各写各的容器就互相看不见
 /// （验证码面板一直空、设置页统计一直 0 都是这个原因）。文件只当兜底。
+/// 向 SpringBoard 小助手要数据（沙盒 App 读不到小助手写的任何文件/域，
+/// 唯一的可靠通道就是带载荷的 Darwin 通知：请求 key → 小助手回载荷）。
+/// key: prefs / notifications / codes / drafts / stats / foreground
+/// handler 在主线程回调，value 可能为 nil（小助手不在/没装）。
+void JBHelperRequestValue(NSString *key, void (^handler)(id _Nullable value));
+/// 小助手侧开启应答（在 Helper 的 %ctor 里调一次）
+void JBHelperServeStart(void);
+/// 把小助手给的最新配置并进本进程缓存（之后 JBPrefs()/JBBoolPref() 立即是新值）
+void JBMergePrefsCache(NSDictionary * _Nullable dict);
+/// 静默并共享数据（不广播，避免回环）
+void JBMergeSharedCache(NSString *key, id _Nullable value);
+
 extern NSString *const JBSharedStore;
 extern NSString *const JBSharedStoreChangedNotif;
+extern NSString *const JBHelperRequestNotif;
+extern NSString *const JBHelperReplyNotif;
 id _Nullable JBSharedGet(NSString *key);
 void JBSharedSet(NSString *key, id _Nullable obj);
 

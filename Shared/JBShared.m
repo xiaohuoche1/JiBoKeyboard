@@ -4,6 +4,8 @@
 NSString *const JBPrefsDomain = @"com.jibo.jibokeyboard";
 NSString *const JBSharedStore = @"com.jibo.jibokeyboard.shared";
 NSString *const JBSharedStoreChangedNotif = @"com.jibo.jibokeyboard/sharedChanged";
+NSString *const JBHelperRequestNotif = @"com.jibo.jibokeyboard/helperReq";
+NSString *const JBHelperReplyNotif   = @"com.jibo.jibokeyboard/helperRep";
 NSString *const JBPrefsChangedNotif = @"com.jibo.jibokeyboard/prefsChanged";
 
 static NSMutableDictionary *gPrefsCache = nil;
@@ -50,6 +52,108 @@ void JBSharedSet(NSString *key, id obj) {
         CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)JBSharedStoreChangedNotif, NULL,
         (__bridge CFDictionaryRef)snapshot, YES);
+}
+
+static NSMutableDictionary<NSString *, void (^)(id)> *gPendingReqs = nil;
+
+void JBMergePrefsCache(NSDictionary *dict) {
+    if (![dict isKindOfClass:[NSDictionary class]] || !dict.count) return;
+    [JBCacheLock() lock];
+    if (!gPrefsCache) gPrefsCache = [NSMutableDictionary dictionary];
+    for (id k in dict) gPrefsCache[k] = dict[k];
+    [JBCacheLock() unlock];
+}
+
+void JBMergeSharedCache(NSString *key, id value) {
+    if (!key.length) return;
+    [JBCacheLock() lock];
+    if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
+    if (value) gSharedCache[key] = value; else [gSharedCache removeObjectForKey:key];
+    [JBCacheLock() unlock];
+}
+
+static void JBHelperReplyCallback(CFNotificationCenterRef center, void *observer,
+                                  CFStringRef name, const void *object,
+                                  CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object;
+    if (!userInfo) return;
+    NSDictionary *d = (__bridge NSDictionary *)userInfo;
+    if (![d isKindOfClass:[NSDictionary class]]) return;
+    NSString *token = d[@"token"];
+    if (![token isKindOfClass:[NSString class]]) return;
+    [JBCacheLock() lock];
+    void (^handler)(id) = gPendingReqs[token];
+    if (handler) [gPendingReqs removeObjectForKey:token];
+    [JBCacheLock() unlock];
+    if (!handler) return;
+    id value = d[@"value"];
+    dispatch_async(dispatch_get_main_queue(), ^{ handler(value); });
+}
+
+void JBHelperRequestValue(NSString *key, void (^handler)(id)) {
+    if (!key.length || !handler) return;
+    [JBCacheLock() lock];
+    if (!gPendingReqs) gPendingReqs = [NSMutableDictionary dictionary];
+    [JBCacheLock() unlock];
+    NSString *token = [NSString stringWithFormat:@"%d-%.0f-%.0f", getpid(),
+                       [NSDate date].timeIntervalSince1970 * 1000,
+                       (double)(arc4random() % 100000)];
+    [JBCacheLock() lock];
+    gPendingReqs[token] = [handler copy];
+    if (!gPendingReqs) gPendingReqs = [NSMutableDictionary dictionary];
+    [JBCacheLock() unlock];
+
+    // 注册应答监听（幂等：重复注册也只是多一个 observer）
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            JBHelperReplyCallback, (__bridge CFStringRef)JBHelperReplyNotif, NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
+    });
+
+    NSDictionary *req = @{@"token": token, @"key": key};
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)JBHelperRequestNotif, NULL,
+        (__bridge CFDictionaryRef)req, YES);
+
+    // 小助手不在就超时收尾，别让调用方永远等
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [JBCacheLock() lock];
+        void (^h)(id) = gPendingReqs[token];
+        if (h) [gPendingReqs removeObjectForKey:token];
+        [JBCacheLock() unlock];
+        if (h) h(nil);
+    });
+}
+
+/// 小助手侧的应答：拿到请求就把对应数据回过去（载荷里不能有非 plist 对象）
+static void JBHelperRequestCallback(CFNotificationCenterRef center, void *observer,
+                                    CFStringRef name, const void *object,
+                                    CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object;
+    if (!userInfo) return;
+    NSDictionary *req = (__bridge NSDictionary *)userInfo;
+    NSString *token = req[@"token"];
+    NSString *key = req[@"key"];
+    if (![token isKindOfClass:[NSString class]] || ![key isKindOfClass:[NSString class]]) return;
+    id value = nil;
+    if ([key isEqualToString:@"prefs"]) value = JBPrefs();
+    else value = JBSharedGet(key);
+    if (!value) return;
+    NSDictionary *rep = @{@"token": token, @"key": key, @"value": value};
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)JBHelperReplyNotif, NULL,
+        (__bridge CFDictionaryRef)rep, YES);
+}
+
+void JBHelperServeStart(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            JBHelperRequestCallback, (__bridge CFStringRef)JBHelperRequestNotif, NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
+    });
 }
 
 static BOOL JBDirWritable(NSString *dir) {

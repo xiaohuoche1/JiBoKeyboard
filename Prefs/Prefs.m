@@ -14,6 +14,49 @@ static void JBWritePref(NSString *key, id value) {
     JBSetPrefValue(key, value);
 }
 
+#pragma mark - 单行文本设置（如「不记录的 App」）
+
+@interface JBLineEditorController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *prefKey;
+@property (nonatomic, copy) NSString *hint;
+@property (nonatomic, strong) UITextField *field;
+@end
+
+@implementation JBLineEditorController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self action:@selector(save)];
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(16, 90, self.view.bounds.size.width - 32, 60)];
+    hint.numberOfLines = 0;
+    hint.font = [UIFont systemFontOfSize:12.5];
+    hint.textColor = [UIColor grayColor];
+    hint.text = self.hint;
+    [self.view addSubview:hint];
+
+    self.field = [[UITextField alloc] initWithFrame:CGRectMake(16, 160, self.view.bounds.size.width - 32, 44)];
+    self.field.borderStyle = UITextBorderStyleRoundedRect;
+    self.field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.field.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.field.keyboardType = UIKeyboardTypeASCIICapable;
+    self.field.returnKeyType = UIReturnKeyDone;
+    self.field.delegate = self;
+    self.field.text = JBStringPref(self.prefKey) ?: @"";
+    [self.view addSubview:self.field];
+    [self.field becomeFirstResponder];
+}
+- (BOOL)textFieldShouldReturn:(UITextField *)tf { [self save]; return YES; }
+- (void)save {
+    NSString *v = [self.field.text stringByTrimmingCharactersInSet:
+                   [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    JBWritePref(self.prefKey, v ?: @"");
+    [self.navigationController popViewControllerAnimated:YES];
+}
+@end
+
 #pragma mark - 按钮排序
 
 /// 与 Tweak.x 里 JBTabs() 的 id/显示名保持一致
@@ -273,19 +316,8 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     }
 
     [specs addObject:[self group:@"外观与美化" footer:@"只改季伯工具条和面板的颜色，改不了微信输入法自己的按键。也可以直接在键盘上点「美化」边看边调。"]];
-    PSSpecifier *theme = [PSSpecifier preferenceSpecifierNamed:@"配色主题" target:self
-        set:@selector(setValue:specifier:) get:@selector(getValue:)
-        detail:nil cell:PSLinkListCell edit:nil];
-    [theme setProperty:@"skinStyle" forKey:@"jbKey"];
-    [theme setProperty:@0 forKey:@"jbDefault"];
-    // PSListItemsController 读的是 values / titles（validValues 只用于校验），
-    // 只给 valid* 会让「配色主题」页打开后一片空白（真机 0.3.1 已复现）。
-    [theme setProperty:@[@0, @1, @2, @3, @4] forKey:@"values"];
-    [theme setProperty:@[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"] forKey:@"titles"];
-    [theme setProperty:@[@0, @1, @2, @3, @4] forKey:@"validValues"];
-    [theme setProperty:@[@"蓝紫", @"深空灰", @"青蓝", @"粉白", @"橙红"] forKey:@"validTitles"];
-    [theme setProperty:JBPrefsDomain forKey:@"defaults"];
-    [specs addObject:theme];
+    // 「配色主题」二级页在真机上是空白页（PSListItemsController 在这套 Preferences 里
+    // 读不到条目），直接去掉；主题改在键盘上「美化」面板里点色块选，即时生效。
     [specs addObject:[self switchSpec:@"深色模式自动换深空灰" key:@"skinDarkAuto" def:YES]];
     [specs addObject:[self sliderSpec:@"面板圆角" key:@"skinCornerRadius" min:0 max:20 def:12]];
     [specs addObject:[self sliderSpec:@"工具条透明度" key:@"skinOpacity" min:0.3 max:1.0 def:0.92]];
@@ -310,8 +342,10 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:[self sliderSpec:@"保留天数" key:@"notifKeepDays" min:1 max:30 def:7]];
     [specs addObject:[self sliderSpec:@"最多条数" key:@"notifMaxCount" min:50 max:500 def:200]];
     [specs addObject:[self switchSpec:@"敏感内容打码显示" key:@"notifMaskSensitive" def:YES]];
-    [specs addObject:[self editSpec:@"不记录的 App" key:@"notifExcludeApps"
-                        placeholder:@"bundle id，逗号分隔"]];
+    PSSpecifier *excl = [PSSpecifier preferenceSpecifierNamed:@"不记录的 App" target:self
+        set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    excl->action = @selector(openNotifExcludeEditor);
+    [specs addObject:excl];
     [specs addObject:[self buttonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
 
     [specs addObject:[self group:@"数据与日志"
@@ -339,6 +373,23 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [super viewWillAppear:animated];
     _specifiers = nil;
     [self reloadSpecifiers];
+    // 设置 App 和键盘不在一个沙盒里，直接问小助手要权威数据
+    __weak typeof(self) weakSelf = self;
+    JBHelperRequestValue(@"prefs", ^(id value) {
+        __strong typeof(weakSelf) ws = weakSelf;
+        if (!ws || ![value isKindOfClass:[NSDictionary class]] || ![value count]) return;
+        JBMergePrefsCache((NSDictionary *)value);
+        ws->_specifiers = nil;
+        [ws reloadSpecifiers];
+    });
+    JBHelperRequestValue(@"stats", ^(id value) {
+        if (!value) return;
+        JBMergeSharedCache(@"stats", value);
+        __strong typeof(weakSelf) ws = weakSelf;
+        if (!ws) return;
+        ws->_specifiers = nil;
+        [ws reloadSpecifiers];
+    });
 }
 
 - (id)getValue:(PSSpecifier *)spec {
@@ -350,6 +401,14 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 - (void)setValue:(id)value specifier:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"jbKey"];
     if (key) JBWritePref(key, value);
+}
+
+- (void)openNotifExcludeEditor {
+    JBLineEditorController *c = [[JBLineEditorController alloc] initWithNibName:nil bundle:nil];
+    c.prefKey = @"notifExcludeApps";
+    c.hint = @"填不想记录通知的 App 的 bundle id，多个用逗号分隔。\n例：com.alipay.iphoneclient, com.tencent.xin";
+    c.title = @"不记录的 App";
+    [self.navigationController pushViewController:c animated:YES];
 }
 
 - (void)openPetPicker {

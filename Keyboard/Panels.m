@@ -156,6 +156,13 @@ static void JBWritePref(NSString *key, id value) {
 #pragma mark - 验证码 / 取件码
 
 - (void)buildCode:(UIView *)content {
+    // 验证码是小助手写的，沙盒里读不到 → 直接要一份最新的再重画
+    __weak typeof(self) weakSelf = self;
+    JBHelperRequestValue(@"codes", ^(id value) {
+        if (![value isKindOfClass:[NSArray class]]) return;
+        JBMergeSharedCache(@"codes", value);
+        [weakSelf rebuildPanelContent];
+    });
     NSArray<NSDictionary *> *codes = [self validCodes];
     if (!codes.count) {
         [self emptyLabel:@"暂无验证码 / 取件码\n短信或通知到了会自动出现在这里（验证码 10 分钟内有效）" in:content];
@@ -203,6 +210,12 @@ static void JBWritePref(NSString *key, id value) {
 }
 
 - (void)buildNotif:(UIView *)content {
+    __weak typeof(self) weakSelf = self;
+    JBHelperRequestValue(@"notifications", ^(id value) {
+        if (![value isKindOfClass:[NSArray class]]) return;
+        JBMergeSharedCache(@"notifications", value);
+        [weakSelf rebuildPanelContent];
+    });
     // 打开面板即算已读，徽标清零
     JBSharedSet(@"notifSeen", @([NSDate date].timeIntervalSince1970));
 
