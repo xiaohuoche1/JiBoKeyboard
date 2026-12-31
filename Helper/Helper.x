@@ -9,7 +9,66 @@
 static NSString *gLastForeground = nil;
 static BOOL gLoggedForegroundFail = NO;
 
-#pragma mark - 验证码提取
+static NSString *JBStringFromBulletin(id bulletin, NSArray<NSString *> *keys);
+
+#pragma mark - App 显示名（SpringBoard 里查最准）
+
+// 宿主 App 沙盒里查 LSApplicationProxy 常常只拿到拼音/英文名，
+// 小助手跑在 SpringBoard，直接问 SBApplication 的 displayName 才是系统显示的中文名。
+static NSString *JBAppDisplayNameFor(NSString *bid) {
+    if (!bid.length) return @"";
+    @try {
+        Class cls = NSClassFromString(@"SBApplicationController");
+        if (!cls) return @"";
+        SEL sh = sel_registerName("sharedInstance");
+        if (![cls respondsToSelector:sh]) return @"";
+        typedef id (*JBObjFn)(id, SEL);
+        JBObjFn objFn = (JBObjFn)[cls methodForSelector:sh];
+        id ctrl = objFn ? objFn(cls, sh) : nil;
+        if (!ctrl) return @"";
+
+        SEL bidSel = sel_registerName("applicationWithBundleIdentifier:");
+        id app = nil;
+        if ([ctrl respondsToSelector:bidSel]) {
+            typedef id (*JBBidFn)(id, SEL, NSString *);
+            JBBidFn fn = (JBBidFn)[ctrl methodForSelector:bidSel];
+            app = fn ? fn(ctrl, bidSel, bid) : nil;
+        }
+        if (!app) return @"";
+
+        for (NSString *selName in @[@"displayName", @"localizedName"]) {
+            SEL s = sel_registerName(selName.UTF8String);
+            if (![app respondsToSelector:s]) continue;
+            JBObjFn fn = (JBObjFn)[app methodForSelector:s];
+            id v = fn ? fn(app, s) : nil;
+            if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+        }
+    } @catch (id e) {}
+    return @"";
+}
+
+// 把「bundle id → 显示名」缓存进共享存储，给键盘卡片用（老记录也能补出中文名）
+static void JBSyncAppNames(NSArray *notifications) {
+    @try {
+        id old = JBSharedGet(@"appnames");
+        NSMutableDictionary *map = [old isKindOfClass:[NSDictionary class]] ?
+            [old mutableCopy] : [NSMutableDictionary dictionary];
+        BOOL changed = NO;
+        for (NSDictionary *n in notifications) {
+            if (![n isKindOfClass:[NSDictionary class]]) continue;
+            NSString *bid = n[@"section"];
+            if (![bid isKindOfClass:[NSString class]] || !bid.length) continue;
+            if ([map[bid] isKindOfClass:[NSString class]] && [map[bid] length]) continue;
+            NSString *name = [n[@"app"] isKindOfClass:[NSString class]] && [n[@"app"] length]
+                ? n[@"app"] : JBAppDisplayNameFor(bid);
+            if (name.length) { map[bid] = name; changed = YES; }
+        }
+        while (map.count > 80) [map removeObjectForKey:map.allKeys.firstObject];
+        if (changed) JBSharedSet(@"appnames", map);
+    } @catch (id e) {}
+}
+
+
 
 static void JBAddCode(NSString *code, NSString *type, NSString *source) {
     @try {
@@ -113,9 +172,13 @@ static void JBRecordNotification(NSString *title, NSString *message, NSString *s
                 return;
         }
         NSString *text = [NSString stringWithFormat:@"%@ %@", title ?: @"", message ?: @""];
+        // ★ 0.3.25：记录时就把 App 显示名一起存下来（SpringBoard 查得到中文名），
+        //   卡片就不用再猜 bundle id 了。
+        NSString *appName = JBAppDisplayNameFor(section);
         [all addObject:@{@"title": title ?: @"",
                          @"message": message ?: @"",
                          @"section": section ?: @"",
+                         @"app": appName ?: @"",
                          @"category": JBNotifCategory(text),
                          @"time": @(now)}];
         double keepDays = JBDoublePref(@"notifKeepDays", 7);
@@ -129,6 +192,7 @@ static void JBRecordNotification(NSString *title, NSString *message, NSString *s
         while ((NSInteger)kept.count > maxCount) [kept removeObjectAtIndex:0];
         JBSharedSet(@"notifications", kept);      // 键盘/设置页真正读的是这个
         JBWriteJSON(@"notifications.json", kept); // 兜底
+        JBSyncAppNames(kept);                     // bundle id → 中文显示名（含老记录补名）
         JBLog(@"记录通知 [%@] %@ %@", section, title, message);
     } @catch (id e) {}
 }
@@ -385,7 +449,14 @@ static void JBHelperSyncStart(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             // 启动补齐（延迟 2 秒，等小助手自身初始化完）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ JBDoFullPush(@"启动补齐"); });
+                           dispatch_get_main_queue(), ^{
+                JBDoFullPush(@"启动补齐");
+                // ★ 0.3.25：把存量通知的 bundle id 补成中文显示名（老记录当初没存名字）
+                @try {
+                    id list = JBSharedGet(@"notifications");
+                    if ([list isKindOfClass:[NSArray class]]) JBSyncAppNames(list);
+                } @catch (id e) {}
+            });
 
             // 兜底对账：通知万一被系统丢掉，也能自动收敛。
             // 用 dispatch_source 而不是 NSTimer：前者不受 runloop mode 影响，

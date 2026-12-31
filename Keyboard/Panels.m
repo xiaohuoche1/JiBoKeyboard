@@ -69,6 +69,25 @@ static NSString *JBFallbackName(NSString *bid) {
 
 static NSString *JBAppNameForBundle(NSString *bid) {
     if (!bid.length) return nil;
+    // 0) 小助手在 SpringBoard 里查到的系统显示名（中文名最准，优先）
+    @try {
+        id m = JBSharedGet(@"appnames");
+        if ([m isKindOfClass:[NSDictionary class]]) {
+            id v = m[bid];
+            if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+        }
+    } @catch (id e) {}
+    // 1) 常见 App 硬编码（沙盒里查不到时的第一道保险）
+    static NSDictionary *known = nil;
+    static dispatch_once_t knownOnce;
+    dispatch_once(&knownOnce, ^{
+        known = @{@"com.tencent.xin": @"微信", @"com.tencent.mqq": @"QQ",
+                  @"com.ss.iphone.ugc.Aweme": @"抖音", @"com.xingin.discover": @"小红书",
+                  @"com.taobao.taobao4iphone": @"淘宝", @"com.apple.mobilesafari": @"Safari",
+                  @"com.apple.MobileSMS": @"信息", @"com.bot.doubao": @"豆包",
+                  @"com.sina.weibo": @"微博", @"com.alipay.iphoneclient": @"支付宝"};
+    });
+    if (known[bid]) return known[bid];
     if (!gBidNameCache) gBidNameCache = [NSMutableDictionary dictionary];
     id hit = gBidNameCache[bid];
     if (hit) return [hit isKindOfClass:[NSNull class]] ? JBFallbackName(bid) : hit;
@@ -337,6 +356,18 @@ static void JBWritePref(NSString *key, id value) {
         if (![ws.openTab isEqualToString:@"notif"]) return;
         [ws rebuildPanelContent];
     });
+    // ★ 0.3.25：顺便问小助手要一份「bundle id → 中文显示名」，
+    //   老记录（当时没存名字）也能立刻显示中文名，不用等新通知。
+    JBHelperRequestValue(@"appnames", ^(id value) {
+        if (![value isKindOfClass:[NSDictionary class]]) return;
+        id oldNames = JBSharedGet(@"appnames");
+        if ([oldNames isKindOfClass:[NSDictionary class]] && [oldNames isEqual:value]) return;
+        JBMergeSharedCache(@"appnames", value);
+        __strong typeof(weakSelf) ws = weakSelf;
+        if (!ws) return;
+        if (![ws.openTab isEqualToString:@"notif"]) return;
+        [ws rebuildPanelContent];
+    });
     // 打开面板即算已读，徽标清零。
     // ★ 只在「确实有未读」时写：buildNotif 会被 rebuildPanelContent 反复调用，
     //   无条件写会让 notifSeen 每次都变 → 触发广播 → 小助手回灌 → 再重建，形成环。
@@ -385,7 +416,8 @@ static void JBWritePref(NSString *key, id value) {
     CGFloat y = 4;
     for (NSDictionary *n in list) {
         NSString *bid = [n[@"section"] isKindOfClass:[NSString class]] ? n[@"section"] : @"";
-        NSString *appName = JBAppNameForBundle(bid);
+        NSString *stored = [n[@"app"] isKindOfClass:[NSString class]] ? n[@"app"] : @"";
+        NSString *appName = stored.length ? stored : JBAppNameForBundle(bid);
         BOOL hasTitle = [n[@"title"] length] > 0;
         NSString *title = hasTitle ? n[@"title"] : (appName ?: @"通知");
         NSString *msg = [self notifMasked:n[@"message"] category:n[@"category"]];
@@ -582,6 +614,28 @@ static void JBWritePref(NSString *key, id value) {
     return @"这设计可以";
 }
 
+// 大字表情背景：0~7 两色渐变，白字都够对比度
+static NSArray<UIColor *> *JBMemePalette(NSInteger style) {
+    switch (style) {
+        case 0: return @[[UIColor colorWithRed:0.42 green:0.50 blue:1.0 alpha:1],
+                         [UIColor colorWithRed:0.68 green:0.35 blue:1.0 alpha:1]]; // 蓝紫
+        case 1: return @[[UIColor colorWithRed:0.10 green:0.76 blue:0.85 alpha:1],
+                         [UIColor colorWithRed:0.15 green:0.45 blue:0.95 alpha:1]]; // 青蓝
+        case 2: return @[[UIColor colorWithRed:1.0 green:0.45 blue:0.75 alpha:1],
+                         [UIColor colorWithRed:0.65 green:0.35 blue:1.0 alpha:1]];  // 粉紫
+        case 3: return @[[UIColor colorWithRed:1.0 green:0.62 blue:0.20 alpha:1],
+                         [UIColor colorWithRed:0.95 green:0.30 blue:0.35 alpha:1]]; // 落日
+        case 4: return @[[UIColor colorWithRed:0.15 green:0.85 blue:0.65 alpha:1],
+                         [UIColor colorWithRed:0.10 green:0.60 blue:0.85 alpha:1]]; // 薄荷
+        case 5: return @[[UIColor colorWithRed:0.20 green:0.21 blue:0.25 alpha:1],
+                         [UIColor colorWithRed:0.32 green:0.33 blue:0.40 alpha:1]]; // 深灰
+        case 6: return @[[UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:1],
+                         [UIColor colorWithRed:0.12 green:0.12 blue:0.15 alpha:1]]; // 纯黑
+        default: return @[[UIColor colorWithRed:1.0 green:0.35 blue:0.55 alpha:1],
+                          [UIColor colorWithRed:0.85 green:0.20 blue:0.75 alpha:1]]; // 玫红
+    }
+}
+
 - (void)buildMeme:(UIView *)content {
     CGFloat w = content.bounds.size.width;
     // 用标签不用输入框：键盘扩展里子输入框抢焦点会把键盘搞乱。
@@ -596,16 +650,28 @@ static void JBWritePref(NSString *key, id value) {
     tf.layer.masksToBounds = YES;
     tf.tag = 601;
     [content addSubview:tf];
-    NSArray<NSString *> *styles = @[@"蓝紫渐变", @"橙色纯色", @"深空灰"];
-    CGFloat bw = (w - 48) / 3.0;
+    NSArray<NSString *> *styles = @[@"蓝紫", @"青蓝", @"粉紫", @"落日",
+                                    @"薄荷", @"深灰", @"纯黑", @"玫红"];
+    // 四列两行：八种背景一屏放下，不用横向滚
+    CGFloat bw = (w - 24 - 3 * 8) / 4.0;
     for (NSUInteger i = 0; i < styles.count; i++) {
-        UIButton *b = [self cardButton:styles[i] sub:(gMemeStyle == (NSInteger)i ? @"已选" : nil)
-                                 frame:CGRectMake(12 + i * (bw + 12), 66, bw, 48)
+        NSUInteger col = i % 4, row = i / 4;
+        UIButton *b = [self cardButton:styles[i] sub:nil
+                                 frame:CGRectMake(12 + col * (bw + 8), 64 + row * 46, bw, 40)
                                 action:@selector(memeStyleTapped:) data:@(i)];
+        // 选中态用它自己的渐变色系标示，比「已选」小字更直观
+        if (gMemeStyle == (NSInteger)i) {
+            b.backgroundColor = JBMemePalette((NSInteger)i).firstObject;
+            [b setAttributedTitle:[[NSAttributedString alloc]
+                initWithString:styles[i] attributes:@{
+                    NSFontAttributeName: [UIFont boldSystemFontOfSize:14],
+                    NSForegroundColorAttributeName: [UIColor whiteColor]}]
+                        forState:UIControlStateNormal];
+        }
         [content addSubview:b];
     }
     [content addSubview:[self primaryButton:@"生成到剪贴板"
-                                      frame:CGRectMake(12, 126, w - 24, 42)
+                                      frame:CGRectMake(12, 164, w - 24, 42)
                                      action:@selector(memeGenerate:)]];
 }
 
@@ -620,16 +686,13 @@ static void JBWritePref(NSString *key, id value) {
     CGSize size = CGSizeMake(900, 900);
     UIGraphicsBeginImageContextWithOptions(size, YES, 1.0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (gMemeStyle == 0) {
-        CAGradientLayer *g = JBGradientLayer(CGRectMake(0, 0, size.width, size.height), NO);
-        [g renderInContext:ctx];
-    } else if (gMemeStyle == 1) {
-        [JBAccentColor() setFill];
-        UIRectFill(CGRectMake(0, 0, size.width, size.height));
-    } else {
-        [[UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:1] setFill];
-        UIRectFill(CGRectMake(0, 0, size.width, size.height));
-    }
+    NSArray<UIColor *> *pal = JBMemePalette(gMemeStyle);
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = CGRectMake(0, 0, size.width, size.height);
+    g.startPoint = CGPointMake(0, 0);
+    g.endPoint = CGPointMake(1, 1);
+    g.colors = @[(id)pal.firstObject.CGColor, (id)pal.lastObject.CGColor];
+    [g renderInContext:ctx];
     // 字号自适应：越短越大
     CGFloat fontSize = text.length <= 4 ? 220 : text.length <= 8 ? 160 :
                        text.length <= 14 ? 110 : 76;
@@ -823,17 +886,29 @@ static void JBWritePref(NSString *key, id value) {
 #pragma mark - 手写涂鸦
 
 - (void)buildDoodle:(UIView *)content {
-    CGFloat w = content.bounds.size.width;
-    gDoodle = [[JBDoodleView alloc] initWithFrame:CGRectMake(12, 8, w - 24, 104)];
+    CGFloat w = content.bounds.size.width, h = content.bounds.size.height;
+    // ★ 0.3.25：画板改成「撑满剩余高度」，只在下面留两行控件的位置。
+    //   原来固定 104pt，手机上只够划一横，画不了东西。
+    CGFloat bottomH = 96;
+    CGFloat canvasH = MAX(150, h - bottomH - 8);
+    gDoodle = [[JBDoodleView alloc] initWithFrame:CGRectMake(12, 8, w - 24, canvasH)];
+    gDoodle.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [content addSubview:gDoodle];
+    gDoodle.layer.cornerRadius = 12;
+    gDoodle.layer.borderWidth = 1;
+    gDoodle.layer.borderColor = [UIColor colorWithWhite:JBDark(content) ? 0.35 : 0.88 alpha:1].CGColor;
+
+    // 调色：六个色点，横排
     NSArray<UIColor *> *colors = @[JBPrimaryColor(), JBAccentColor(),
         [UIColor colorWithRed:0.13 green:0.63 blue:0.44 alpha:1],
         [UIColor colorWithRed:1 green:0.35 blue:0.30 alpha:1],
+        [UIColor colorWithRed:0.98 green:0.75 blue:0.10 alpha:1],
         [UIColor blackColor]];
+    CGFloat y1 = 8 + canvasH + 8;
     CGFloat x = 12;
     for (UIColor *c in colors) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(x, 122, 30, 30);
+        b.frame = CGRectMake(x, y1, 30, 30);
         b.backgroundColor = c;
         b.layer.cornerRadius = 15;
         b.layer.borderWidth = 2;
@@ -841,17 +916,18 @@ static void JBWritePref(NSString *key, id value) {
         objc_setAssociatedObject(b, kJBDataKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [b addTarget:self action:@selector(doodleColor:) forControlEvents:UIControlEventTouchUpInside];
         [content addSubview:b];
-        x += 40;
+        x += 36;
     }
-    CGFloat bw = (w - x - 36) / 3.0;
+    // 撤销 / 清空 / 生成：底部一排三等分
+    CGFloat bw = (w - 24 - 16) / 3.0, y2 = y1 + 36;
     [content addSubview:[self cardButton:@"撤销" sub:nil
-                                   frame:CGRectMake(x + 4, 118, bw, 38)
+                                   frame:CGRectMake(12, y2, bw, 38)
                                   action:@selector(doodleUndo:) data:nil]];
     [content addSubview:[self cardButton:@"清空" sub:nil
-                                   frame:CGRectMake(x + 12 + bw, 118, bw, 38)
+                                   frame:CGRectMake(20 + bw, y2, bw, 38)
                                   action:@selector(doodleClear:) data:nil]];
     [content addSubview:[self primaryButton:@"生成"
-                                      frame:CGRectMake(x + 20 + bw * 2, 118, bw, 38)
+                                      frame:CGRectMake(28 + bw * 2, y2, bw, 38)
                                      action:@selector(doodleExport:)]];
 }
 

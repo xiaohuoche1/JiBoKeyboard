@@ -494,7 +494,9 @@ void JBPostPrefsChanged(void) {
 NSArray<NSString *> *JBSharedKeys(void) {
     // ★ notifSeen 也要跟：0.3.15 漏了它，导致「通知已读」标记在微信和豆包之间
     //   各自为政，一个 App 里点开通知面板后，另一个 App 还是一直亮红点。
-    return @[@"codes", @"drafts", @"stats", @"notifications", @"foreground", @"notifSeen"];
+    // ★ 0.3.25：加入 appnames（bundle id → App 显示名，由小助手在 SpringBoard
+    //   里查 SBApplication 得到，中文名最权威；宿主 App 沙盒里查不准，会退回拼音/英文）。
+    return @[@"codes", @"drafts", @"stats", @"notifications", @"foreground", @"notifSeen", @"appnames"];
 }
 
 static NSString *JBJSONNameForKey(NSString *key) {
