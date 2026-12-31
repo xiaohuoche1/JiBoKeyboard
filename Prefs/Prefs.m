@@ -314,6 +314,16 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     @try { sp = [self specifierAtIndexPath:indexPath]; } @catch (id e) {}
     if (sp && [[sp propertyForKey:@"jbValueRow"] boolValue]) {
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        NSString *push = [sp propertyForKey:@"jbRowPush"];
+        if ([push isKindOfClass:[NSString class]] && push.length) {
+            SEL sel = NSSelectorFromString(push);
+            if ([self respondsToSelector:sel]) {
+                IMP imp = [self methodForSelector:sel];
+                void (*fn)(id, SEL, id) = (void (*)(id, SEL, id))imp;
+                fn(self, sel, sp);
+                return;
+            }
+        }
         [self openValueSlider:sp];
         return;
     }
@@ -374,6 +384,53 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         set:nil get:nil detail:nil cell:PSButtonCell edit:nil];
     s->action = action;
     return s;
+}
+
+/// 纯跳转行：PSLinkCell 没配 detail 时点不动，所以带 jbRowPush 标记，
+/// 由本控制器的 didSelectRowAtIndexPath 统一处理
+- (PSSpecifier *)pushSpec:(NSString *)name subtitle:(NSString *)sub push:(SEL)sel {
+    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
+        set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    s->action = sel;
+    [s setProperty:@YES forKey:@"jbValueRow"];
+    [s setProperty:NSStringFromSelector(sel) forKey:@"jbRowPush"];
+    if (sub) [s setProperty:sub forKey:@"jbRowSub"];
+    return s;
+}
+
+/// 全部版本的更新内容（点「更新记录」进去看，别再整段摊在设置页里占屏）
+- (void)openChangelog:(PSSpecifier *)sp {
+    NSMutableString *body = [NSMutableString string];
+    for (NSDictionary *e in JBChangelogAll()) {
+        NSString *ver = e[@"ver"] ?: @"";
+        [body appendFormat:@"■ %@%@\n", ver, [ver isEqualToString:JBVersionString()] ? @"（当前）" : @""];
+        for (NSString *it in e[@"items"]) [body appendFormat:@"· %@\n", it];
+        [body appendString:@"\n"];
+    }
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.title = @"更新记录";
+    vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectZero];
+    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    tv.editable = NO;
+    tv.alwaysBounceVertical = YES;
+    tv.backgroundColor = [UIColor clearColor];
+    tv.textContainerInset = UIEdgeInsetsMake(14, 14, 24, 14);
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineSpacing = 4.0;
+    tv.attributedText = [[NSAttributedString alloc] initWithString:body attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:13.5],
+        NSForegroundColorAttributeName: [UIColor labelColor],
+        NSParagraphStyleAttributeName: ps,
+    }];
+    [vc.view addSubview:tv];
+    [NSLayoutConstraint activateConstraints:@[
+        [tv.topAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.topAnchor],
+        [tv.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
+        [tv.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
+        [tv.bottomAnchor constraintEqualToAnchor:vc.view.bottomAnchor],
+    ]];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (PSSpecifier *)group:(NSString *)name footer:(NSString *)footer {
@@ -484,9 +541,9 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:[self switchSpec:@"调试日志（排障用）" key:@"debugLog" def:NO]];
 
     // ---------- 6 更新内容 ----------
-    [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（%@）", JBVersionString()]
-        footer:[NSString stringWithFormat:@"%@\n每次更新后第一次打开本页弹一次说明，下面可关。",
-                JBChangelogText(JBVersionString())]]];
+    [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（当前 %@）", JBVersionString()]
+        footer:@"每次更新后第一次打开本页会弹一次新版说明；想回看历史改动点上面那一行。"]];
+    [specs addObject:[self pushSpec:@"查看更新记录" subtitle:nil push:@selector(openChangelog:)]];
     [specs addObject:[self switchSpec:@"更新后弹说明" key:@"updNotice" def:YES]];
 
     // ---------- 7 关于 ----------

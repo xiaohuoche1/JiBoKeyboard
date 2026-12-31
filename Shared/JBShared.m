@@ -939,13 +939,18 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.37"; }
+NSString *JBVersionString(void) { return @"0.3.38"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.38", @"items": @[
+                @"修宠物动作失效：每敲一个字重排工具条时给宠物赋 frame，把正在跑的 transform 动画顶掉了，改成只改 bounds + 居中，动画不会再被清掉",
+                @"动作节流从 0.45 秒放宽到 0.3 秒，连打时看得更明显",
+                @"设置页「更新内容」不再整段摊开，改成「查看更新记录」点进去看全部版本的改动",
+          ]},
           @{@"ver": @"0.3.37", @"items": @[
                 @"修「保留天数 / 最多条数」点不进去：这类行由插件自己开页，PSLinkCell 没配 detail 会把触摸吞掉，现在在选中回调里直接拦下",
                 @"天数和条数只取整，不再出现「17.5 天」这种中间值",

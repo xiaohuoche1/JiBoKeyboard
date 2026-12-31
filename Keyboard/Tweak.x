@@ -725,7 +725,11 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         CGFloat x = 8;
         if (self.petFace) {
             CGFloat faceY = twoRow ? (barH - 32) / 2.0 : 5;
-            self.petFace.frame = CGRectMake(x, faceY, 32, 32);
+            // ★ 0.3.38：这里必须用 bounds + center。宠物动作是给 petFace 改 transform，
+            // 一旦在动画运行中给带非单位矩阵的视图赋 frame，UIKit 会把 transform 顶掉，
+            // 表现就是「宠物一动不动」——每敲一个字都会走一遍 layout，动画全被这一步清掉。
+            self.petFace.bounds = CGRectMake(0, 0, 32, 32);
+            self.petFace.center = CGPointMake(x + 16.0, faceY + 16.0);
             x += 38;
             CGFloat labelH = twoRow ? 34 : 34;
             self.petLabel.frame = CGRectMake(x, twoRow ? (barH - labelH) / 2.0 : 4, 76, labelH);
@@ -1354,11 +1358,14 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     [self playPetAnim:@"jump"];
 }
 
-/// 宠物小动作：每次敲字按概率随机来一个，太频繁就跳过（0.45 秒内只动一次）。
+/// 小宠物当前是否允许动（设置里的「宠物动作」开关）
+- (BOOL)petAnimEnabled { return JBBoolPref(@"featPetAnim", YES); }
+
+/// 宠物小动作：每次敲字按概率随机来一个，太频繁就跳过（0.3 秒内只动一次）。
 - (void)playPetAnim:(NSString *)kind {
     if (!self.petFace) return;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (![kind isEqualToString:@"celebrate"] && now - self.lastPetAnimAt < 0.45) return;
+    if (![kind isEqualToString:@"celebrate"] && now - self.lastPetAnimAt < 0.30) return;
     self.lastPetAnimAt = now;
     UIImageView *face = self.petFace;
     [face.layer removeAllAnimations];
