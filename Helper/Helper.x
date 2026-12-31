@@ -578,8 +578,11 @@ static void JBSyncInjectList(void) {
         NSData *data = [NSPropertyListSerialization dataWithPropertyList:plist
                             format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
         if (!data) return;
-        BOOL ok = [data writeToFile:path atomically:YES];
-        if (!ok) { JBLogForce(@"注入名单自愈：写 %@ 失败（权限）", path); return; }
+        // atomically:NO —— 原子写要先在目录里建临时文件再 rename，
+        // 而 /usr/lib/TweakInject 目录属 root:wheel，SpringBoard 是 mobile，rename 必失败；
+        // 直接覆盖原文件只要该文件对 mobile 可写（postinst 里设成 0666）就行。
+        BOOL ok = [data writeToFile:path atomically:NO];
+        if (!ok) { JBLogForce(@"注入名单自愈：写 %@ 失败（权限，需 0666）", path); return; }
         @try { [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @0644} ofItemAtPath:path error:nil]; } @catch (id e) {}
         JBLogForce(@"注入名单自愈：%lu → %lu 个 bundle", (unsigned long)oldBundles.count, (unsigned long)bundles.count);
     } @catch (id e) {

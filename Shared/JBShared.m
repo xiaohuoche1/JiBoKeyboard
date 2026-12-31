@@ -939,13 +939,21 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.40"; }
+NSString *JBVersionString(void) { return @"0.3.42"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.42", @"items": @[
+                @"补 0.3.41：注入名单路径按实际存在的那份定（无根在 /var/jb/usr/lib/TweakInject，隐根在 /usr/lib/TweakInject）。以前写死隐根路径，无根机上名单压根没被更新过 —— 这就是「还有的 App 不显示工具栏」的真因",
+                @"名单文件改成 0666 交给 mobile 可写，小助手才能在 SpringBoard 里就地补扫（原子写会被目录权限挡住）",
+          ]},
+          @{@"ver": @"0.3.41", @"items": @[
+                @"修安装卡在「Setting up com.jibo.jibokeyboard …」：以前 postinst 里同步扫本机全部 App（上百个 Info.plist），dpkg 要等它跑完。现在扫描搬到 jibokb_scan.sh，用 dpkg 后台跑，安装立刻返回",
+                @"扫描结果照样写回 ElleKit 名单，下次 App 启动即生效；扫到的条数不够 30 会立刻还原备份，不会写坏名单",
+          ]},
           @{@"ver": @"0.3.40", @"items": @[
                 @"修「有些 App 没有工具条」：这类 App 设的是 inputAccessoryViewController（SwiftUI 的键盘工具条、聊天类自定义栏），UIKit 会完全跳过 inputAccessoryView，hook 压根不触发。现在把它的 view 合并进季伯容器，App 原来那条栏保留，季伯工具条接在下面",
                 @"注入名单自愈：小助手每次开机/注销补扫本机 App 并重写 ElleKit 名单，新装的 App 不用重装插件也能注入（旧版只在安装那一刻扫一次）",
