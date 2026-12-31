@@ -2,6 +2,7 @@
 #import "JBDoodleView.h"
 #import <Vision/Vision.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
 
 // 九个展开面板。面板容器（标题/副标题/关闭）在 Tweak.x，这里只填内容。
 
@@ -21,6 +22,114 @@ static UIColor *JBCardBG(UIView *v) {
 }
 static UIColor *JBTextColor(UIView *v) {
     return JBDark(v) ? [UIColor whiteColor] : [UIColor blackColor];
+}
+
+#pragma mark - App 名字与图标（通知卡片用）
+
+// 通知记录里只存 bundle id（section）。卡片上不再直接显示一长串 com.xxx，
+// 改成「App 图标 + App 显示名」；图标拿不到就画一个首字母色块，绝不留空白。
+// 全程 @try：宿主 App 里这些私有类在不在都不影响面板本身。
+static NSMutableDictionary *gBidNameCache = nil;
+static NSMutableDictionary *gBidIconCache = nil;
+
+static void JBLoadAppServices(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // LSApplicationProxy 在私有框架里，宿主 App 不一定已经加载
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/LaunchServices.framework/LaunchServices", RTLD_LAZY);
+    });
+}
+
+static id JBLSProxyFor(NSString *bid) {
+    JBLoadAppServices();
+    Class cls = NSClassFromString(@"LSApplicationProxy");
+    if (!cls) return nil;
+    SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    if (![cls respondsToSelector:sel]) return nil;
+    typedef id (*JBBidFn)(id, SEL, NSString *);
+    JBBidFn fn = (JBBidFn)[cls methodForSelector:sel];
+    return fn ? fn(cls, sel, bid) : nil;
+}
+
+static NSString *JBFallbackName(NSString *bid) {
+    if (!bid.length) return nil;
+    NSArray *parts = [bid componentsSeparatedByString:@"."];
+    NSString *core = parts.count >= 2 ? parts[1] : parts.lastObject;
+    if (parts.count >= 3 &&
+        ([core isEqualToString:@"com"] || [core isEqualToString:@"cn"] ||
+         [core isEqualToString:@"net"] || [core isEqualToString:@"org"] ||
+         [core isEqualToString:@"io"]))
+        core = parts[2];
+    if (!core.length) return bid;
+    return [core stringByReplacingCharactersInRange:NSMakeRange(0, 1)
+                                          withString:[[core substringToIndex:1] uppercaseString]];
+}
+
+static NSString *JBAppNameForBundle(NSString *bid) {
+    if (!bid.length) return nil;
+    if (!gBidNameCache) gBidNameCache = [NSMutableDictionary dictionary];
+    id hit = gBidNameCache[bid];
+    if (hit) return [hit isKindOfClass:[NSNull class]] ? JBFallbackName(bid) : hit;
+    NSString *name = nil;
+    @try {
+        id p = JBLSProxyFor(bid);
+        if (p) {
+            for (NSString *selName in @[@"localizedName", @"itemName", @"bundleDisplayName"]) {
+                SEL s = NSSelectorFromString(selName);
+                if (![p respondsToSelector:s]) continue;
+                typedef id (*JBSelfFn)(id, SEL);
+                JBSelfFn fn = (JBSelfFn)[p methodForSelector:s];
+                id v = fn ? fn(p, s) : nil;
+                if ([v isKindOfClass:[NSString class]] && [v length]) { name = v; break; }
+            }
+        }
+    } @catch (id e) {}
+    gBidNameCache[bid] = name.length ? name : (id)[NSNull null];
+    return name.length ? name : JBFallbackName(bid);
+}
+
+static UIImage *JBAppIconForBundle(NSString *bid) {
+    if (!bid.length) return nil;
+    if (!gBidIconCache) gBidIconCache = [NSMutableDictionary dictionary];
+    id hit = gBidIconCache[bid];
+    if (hit) return [hit isKindOfClass:[NSNull class]] ? nil : hit;
+    UIImage *img = nil;
+    @try {
+        JBLoadAppServices();
+        SEL sel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+        if ([[UIImage class] respondsToSelector:sel]) {
+            typedef id (*JBIconFn)(id, SEL, NSString *, NSInteger, double);
+            JBIconFn fn = (JBIconFn)[[UIImage class] methodForSelector:sel];
+            id v = fn([UIImage class], sel, bid, 2, 3.0);
+            if ([v isKindOfClass:[UIImage class]]) img = v;
+        }
+    } @catch (id e) {}
+    gBidIconCache[bid] = img ?: (id)[NSNull null];
+    return img;
+}
+
+// 首字母色块：拿不到真图标时用，保证卡片左侧永远有点东西
+static UIImage *JBLetterIcon(NSString *name, CGFloat size) {
+    NSString *base = name.length ? name : @"?";
+    NSString *ch = [[base substringToIndex:1] uppercaseString];
+    CGFloat hues[5] = {0.58, 0.36, 0.05, 0.75, 0.93};
+    NSUInteger h = [base hash];
+    UIColor *bg = [UIColor colorWithHue:hues[h % 5] saturation:0.55 brightness:0.85 alpha:1];
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc]
+        initWithSize:CGSizeMake(size, size)];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size, size)
+                                                        cornerRadius:size * 0.22];
+        [bg setFill];
+        [p fill];
+        NSDictionary *attrs = @{NSFontAttributeName: [UIFont boldSystemFontOfSize:size * 0.52],
+                                NSForegroundColorAttributeName: [UIColor whiteColor]};
+        CGSize ts = [ch sizeWithAttributes:attrs];
+        [ch drawAtPoint:CGPointMake((size - ts.width) / 2.0, (size - ts.height) / 2.0)
+         withAttributes:attrs];
+    }];
 }
 
 static void JBWritePref(NSString *key, id value) {
@@ -275,15 +384,33 @@ static void JBWritePref(NSString *key, id value) {
     df.dateFormat = @"MM-dd HH:mm";
     CGFloat y = 4;
     for (NSDictionary *n in list) {
-        NSString *title = [n[@"title"] length] ? n[@"title"] : (n[@"section"] ?: @"通知");
+        NSString *bid = [n[@"section"] isKindOfClass:[NSString class]] ? n[@"section"] : @"";
+        NSString *appName = JBAppNameForBundle(bid);
+        BOOL hasTitle = [n[@"title"] length] > 0;
+        NSString *title = hasTitle ? n[@"title"] : (appName ?: @"通知");
         NSString *msg = [self notifMasked:n[@"message"] category:n[@"category"]];
         if (msg.length > 60) msg = [[msg substringToIndex:60] stringByAppendingString:@"…"];
-        NSString *sub = [NSString stringWithFormat:@"%@ · %@%@",
+        // 标题本身是正文时，把 App 名放到副标题开头，信息不丢也不重复
+        NSString *head = hasTitle && appName.length ? [appName stringByAppendingString:@" · "] : @"";
+        NSString *sub = [NSString stringWithFormat:@"%@%@ · %@%@",
+            head,
             [self notifCategoryName:n[@"category"]],
             [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:[n[@"time"] doubleValue]]],
             msg.length ? [@" · " stringByAppendingString:msg] : @""];
         UIButton *card = [self cardButton:title sub:sub frame:CGRectMake(12, y, w - 24, 56)
                                    action:@selector(notifTapped:) data:n];
+        // 左侧留出图标位（文字整体右移），图标 28pt，与两行文字居中对齐
+        card.contentEdgeInsets = UIEdgeInsetsMake(6, 48, 6, 10);
+        UIImage *icon = JBAppIconForBundle(bid) ?: JBLetterIcon(appName ?: title, 28);
+        if (icon) {
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(12, 14, 28, 28)];
+            iv.image = icon;
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.layer.cornerRadius = 6.5;
+            iv.clipsToBounds = YES;
+            iv.userInteractionEnabled = NO;
+            [card addSubview:iv];
+        }
         [card addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
             initWithTarget:self action:@selector(notifLongPressed:)]];
         [sv addSubview:card];
