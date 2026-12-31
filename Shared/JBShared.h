@@ -99,6 +99,8 @@ double JBGlobalPrefsVersion(void);
 // ---------- 版本与更新内容 ----------
 /// 当前插件版本（与 control / Info.plist 同步，出包时一起改）
 NSString *JBVersionString(void);
+/// 打字统计合并（按天记账、累计取大，谁写都不会抹掉别人今天的数）
+id _Nullable JBMergeStats(id _Nullable existing, id _Nullable incoming);
 /// 某个版本的更新条目（新→旧查找，找不到返回空数组）
 NSArray<NSString *> * _Nonnull JBChangelogForVersion(NSString * _Nullable ver);
 /// 全部版本更新记录（新→旧），每项 @{@"ver": 版本, @"items": @[条目...]}

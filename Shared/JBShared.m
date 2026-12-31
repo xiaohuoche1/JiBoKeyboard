@@ -499,8 +499,28 @@ NSArray<NSString *> *JBSharedKeys(void) {
     return @[@"codes", @"drafts", @"stats", @"notifications", @"foreground", @"notifSeen", @"appnames", @"clipboard"];
 }
 
+static id JBMergeStatsValue(id existing, id incoming);
+static NSString *JBTodayKey(void);
+
 static NSString *JBJSONNameForKey(NSString *key) {
     return [key stringByAppendingString:@".json"];
+}
+
+/// stats 单独走「所有目录合并取最大」：以前只取第一个可读目录（本进程容器那份常常是
+/// 别的 App 早期推过来的旧副本），换 App 一读就把今日字数看成 0。
+static id JBReadStatsMergedFromDirs(void) {
+    id out = nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *d in JBSharedReadDirs()) {
+        NSString *p = [d stringByAppendingPathComponent:@"stats.json"];
+        if (![fm isReadableFileAtPath:p]) continue;
+        NSData *data = [NSData dataWithContentsOfFile:p];
+        if (!data.length) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        out = out ? JBMergeStatsValue(out, obj) : obj;
+    }
+    return out;
 }
 
 static id JBReadSharedFromDirs(NSString *key) {
@@ -532,14 +552,14 @@ id JBSharedGet(NSString *key) {
         return cached;
     }
 
-    id v = JBReadSharedFromDirs(key);
-    if (!v) {
-        @try {
-            CFPreferencesAppSynchronize((__bridge CFStringRef)JBSharedStore);
-            v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                          (__bridge CFStringRef)JBSharedStore));
-        } @catch (id e) {}
-    }
+    BOOL isStats = [key isEqualToString:@"stats"];
+    id v = isStats ? JBReadStatsMergedFromDirs() : JBReadSharedFromDirs(key);
+    @try {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)JBSharedStore);
+        id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                           (__bridge CFStringRef)JBSharedStore));
+        if (pv) v = isStats ? JBMergeStatsValue(v, pv) : (v ?: pv);
+    } @catch (id e) {}
     if (v) {
         [JBCacheLock() lock];
         if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
@@ -557,6 +577,18 @@ id JBSharedGet(NSString *key) {
 //   原来各进程/小助手各自持有 stats 副本，任何一方把自己那份旧副本写回去
 //   （切换宠物写 prefs 触发的回灌、重装插件后小助手启动补齐、别的 App 落盘），
 //   都会把累计字数抹掉——用户看到的就是「重装清零、换宠物清零」。
+static NSString *JBTodayKey(void) {
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    df.dateFormat = @"yyyy-MM-dd";
+    return [df stringFromDate:[NSDate date]];
+}
+
+// ★ 0.3.29：统计改成「按天记账 + 跨目录取最大」。
+//   以前只有 total/today 两个数，靠各进程自己合并；换 App 时新进程读到容器里那份旧副本
+//   （today 还是 0），一上来就把今日字数盖成 0，用户看到的就是「换个 App 全清零」。
+//   现在 days 里按日期存每天的字数，合并时同一天取较大值、累计取较大值，
+//   今日字数一律由 days[今天] 反算——谁写都不会把别人今天的数抹掉。
 static id JBMergeStatsValue(id existing, id incoming) {
     if (![incoming isKindOfClass:[NSDictionary class]]) return existing ?: incoming;
     NSMutableDictionary *in = [incoming mutableCopy];
@@ -565,21 +597,52 @@ static id JBMergeStatsValue(id existing, id incoming) {
         [in removeObjectForKey:@"__reset"];
         return in;
     }
-    if (![existing isKindOfClass:[NSDictionary class]]) return in;
-    NSMutableDictionary *out = [existing mutableCopy];
-    NSInteger total = MAX([existing[@"total"] integerValue], [in[@"total"] integerValue]);
-    out[@"total"] = @(total);
-    NSString *de = existing[@"date"] ?: @"";
-    NSString *di = in[@"date"] ?: @"";
-    NSComparisonResult cmp = di.length && de.length ? [di compare:de]
-                             : (di.length ? NSOrderedDescending : NSOrderedSame);
-    if (cmp == NSOrderedDescending) {
-        out[@"date"] = di;
-        out[@"today"] = in[@"today"] ?: @0;
-    } else if (cmp == NSOrderedSame) {
-        out[@"today"] = @(MAX([existing[@"today"] integerValue], [in[@"today"] integerValue]));
+    NSMutableDictionary *out = [existing isKindOfClass:[NSDictionary class]]
+                             ? [existing mutableCopy] : [NSMutableDictionary dictionary];
+
+    NSMutableDictionary *days = [NSMutableDictionary dictionary];
+    for (NSString *src in @[@"days"]) {
+        id d = nil;
+        if ([src isEqualToString:@"days"]) d = out[@"days"];
+        if ([d isKindOfClass:[NSDictionary class]]) [days addEntriesFromDictionary:d];
+        d = in[@"days"];
+        if ([d isKindOfClass:[NSDictionary class]]) {
+            for (NSString *k in d) {
+                id old = days[k];
+                NSInteger nv = [d[k] integerValue];
+                days[k] = @(old ? MAX([old integerValue], nv) : nv);
+            }
+        }
     }
+    // 老数据只有 today/date：折进 days，别丢
+    for (NSDictionary *src in @[out, in]) {
+        NSString *dt = src[@"date"];
+        NSInteger tv = [src[@"today"] integerValue];
+        if (dt.length && tv > 0) {
+            id old = days[dt];
+            days[dt] = @(old ? MAX([old integerValue], tv) : tv);
+        }
+    }
+
+    NSInteger total = MAX([out[@"total"] integerValue], [in[@"total"] integerValue]);
+    NSString *today = JBTodayKey();
+    NSInteger todayCount = [days[today] integerValue];
+    // 老版本只写了 today 没写 days 的当天数字，兜底取那个
+    for (NSDictionary *src in @[out, in]) {
+        if (![src[@"date"] isEqualToString:today]) continue;
+        todayCount = MAX(todayCount, [src[@"today"] integerValue]);
+    }
+    if (todayCount > 0) days[today] = @(MAX([days[today] integerValue], todayCount));
+
+    out[@"total"] = @(total);
+    out[@"today"] = @(todayCount);
+    out[@"date"] = today;
+    out[@"days"] = days;
     return out;
+}
+
+id JBMergeStats(id _Nullable existing, id _Nullable incoming) {
+    return JBMergeStatsValue(existing, incoming);
 }
 
 // 同一个键要走合并逻辑的只有 stats；其余键保持「后写覆盖」
@@ -863,13 +926,18 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.28"; }
+NSString *JBVersionString(void) { return @"0.3.29"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.29", @"items": @[
+                @"修「切个 App 今日字数就清零」：统计改成按天记账 + 跨容器取最大值，换 App、重装、换宠物都不再丢数",
+                @"工具条新增「复制 / 粘贴 / 全选」三个直接动作胶囊，点一下作用于当前输入框，不弹面板（可在设置里关）",
+                @"设置页重排：工具条按钮 → 小宠物 → 外观 → 通知历史 → 数据与清理 → 更新内容 → 关于，清空类按钮统一收进「数据与清理」",
+          ]},
           @{@"ver": @"0.3.28", @"items": @[
                 @"安装或更新后第一次进桌面会弹一次「更新内容」，列出本版改动（点「知道了」不再重复，设置页可关）",
                 @"设置页新增「更新内容」板块，随时能回看本版改了什么",

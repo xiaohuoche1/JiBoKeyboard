@@ -14,6 +14,9 @@ static const CGFloat kPanelH = 300.0;
 
 static NSArray<NSDictionary *> *JBTabs(void) {
     return @[
+        @{@"id": @"copy",    @"name": @"复制",   @"feat": @"featCopy",    @"act": @YES},
+        @{@"id": @"paste",   @"name": @"粘贴",   @"feat": @"featPaste",   @"act": @YES},
+        @{@"id": @"all",     @"name": @"全选",   @"feat": @"featSelectAll", @"act": @YES},
         @{@"id": @"quick",   @"name": @"快捷",   @"feat": @"featShortcut"},
         @{@"id": @"clip",    @"name": @"剪贴板", @"feat": @"featClip"},
         @{@"id": @"code",    @"name": @"验证码", @"feat": @"featCode"},
@@ -781,7 +784,45 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 - (void)chipTapped:(UIButton *)sender {
-    [self toggleTab:sender.accessibilityIdentifier];
+    NSString *tid = sender.accessibilityIdentifier;
+    for (NSDictionary *t in JBTabs()) {
+        if ([t[@"id"] isEqualToString:tid] && [t[@"act"] boolValue]) {
+            [self performEditAction:tid sender:sender];
+            return;
+        }
+    }
+    [self toggleTab:tid];
+}
+
+/// 复制 / 粘贴 / 全选：直接对当前第一响应者走 UIResponderStandardEditActions，
+/// 不弹面板、不改动输入内容，点一下就地生效。
+- (void)performEditAction:(NSString *)tid sender:(UIButton *)sender {
+    @try {
+        id r = self.currentResponder;
+        if (!r || ![r isFirstResponder]) {
+            r = JBFindFirstResponder(JBKeyWindow());
+            if (r) self.currentResponder = r;
+        }
+        if (!r) { JBLog(@"编辑动作 %@ 跳过：没有第一响应者", tid); return; }
+        SEL sel = nil;
+        if ([tid isEqualToString:@"copy"]) sel = @selector(copy:);
+        else if ([tid isEqualToString:@"paste"]) sel = @selector(paste:);
+        else if ([tid isEqualToString:@"all"]) sel = @selector(selectAll:);
+        if (!sel || ![r respondsToSelector:sel]) {
+            JBLog(@"编辑动作 %@ 不支持：%@", tid, NSStringFromClass([r class]));
+            return;
+        }
+        typedef void (*JBEditActionFn)(id, SEL, id);
+        JBEditActionFn fn = (JBEditActionFn)[r methodForSelector:sel];
+        if (fn) fn(r, sel, nil);
+        // 点一下给个轻反馈：胶囊闪一下主色
+        UIColor *old = sender.backgroundColor;
+        sender.backgroundColor = [JBPrimaryColor() colorWithAlphaComponent:0.28];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            sender.backgroundColor = old;
+        });
+    } @catch (id e) { JBLog(@"编辑动作异常 %@: %@", tid, e); }
 }
 
 - (void)setBadge:(NSString *)tab count:(NSInteger)count {
@@ -1013,32 +1054,42 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 - (NSString *)todayKey {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     df.dateFormat = @"yyyy-MM-dd";
     return [df stringFromDate:[NSDate date]];
 }
 
 - (void)loadStats {
-    NSDictionary *s = JBSharedGet(@"stats");        // 设置 App 也要读同一份
-    if (![s isKindOfClass:[NSDictionary class]]) s = JBReadJSON(@"stats.json");
-    self.stats = s ? [s mutableCopy] : [NSMutableDictionary dictionary];
-    if (![self.stats[@"date"] isEqualToString:[self todayKey]]) {
-        self.stats[@"date"] = [self todayKey];
-        self.stats[@"today"] = @0;
-    }
+    // ★ 0.3.29：三份来源取合并最大值，绝不直接覆盖。
+    //   换 App 时新进程容器里那份 stats.json 往往是旧副本（today=0），
+    //   以前直接拿它当准，表现就是「切个 App 今日字数清零」。
+    id merged = nil;
+    id a = JBSharedGet(@"stats");                 // 已跨目录合并
+    if ([a isKindOfClass:[NSDictionary class]]) merged = a;
+    id b = JBReadJSON(@"stats.json");             // 自己容器
+    if ([b isKindOfClass:[NSDictionary class]]) merged = JBMergeStats(merged, b);
+    id c = self.stats;                            // 内存里刚敲出来的
+    if ([c isKindOfClass:[NSDictionary class]]) merged = JBMergeStats(merged, c);
+    self.stats = merged ? [merged mutableCopy] : [NSMutableDictionary dictionary];
     if (!self.stats[@"total"]) self.stats[@"total"] = @0;
+    if (!self.stats[@"today"]) self.stats[@"today"] = @0;
 }
 
 - (void)saveStats {
     self.statsDirty = NO;
     self.lastStatsFlush = [NSDate date].timeIntervalSince1970;
+    // 先和盘上那份合并再落盘，避免把自己的旧副本写回去盖掉别人今天敲的字
+    id onDisk = JBReadJSON(@"stats.json");
+    id merged = JBMergeStats(onDisk, self.stats);
+    if ([merged isKindOfClass:[NSDictionary class]]) self.stats = [merged mutableCopy];
     JBWriteJSON(@"stats.json", self.stats);
     JBSharedSet(@"stats", self.stats);
-    // ★ 0.3.26：共享层是「只增不减」合并，写完回读一次，
-    //   别的 App / 小助手可能累计得更多，本地内存别落后（否则下次又写回小值）
-    id merged = JBSharedGet(@"stats");
-    if ([merged isKindOfClass:[NSDictionary class]] &&
-        [merged[@"total"] integerValue] > [self.stats[@"total"] integerValue])
-        self.stats = [merged mutableCopy];
+    // 写完回读全局合并值，本地内存别落后（否则下次又写回小值）
+    id g = JBSharedGet(@"stats");
+    if ([g isKindOfClass:[NSDictionary class]]) {
+        id m2 = JBMergeStats(self.stats, g);
+        if ([m2 isKindOfClass:[NSDictionary class]]) self.stats = [m2 mutableCopy];
+    }
 }
 
 - (NSInteger)petLevel {
@@ -1066,12 +1117,20 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     if (ctx.length > self.lastContext.length && [ctx hasPrefix:self.lastContext]) {
         NSInteger added = (NSInteger)ctx.length - (NSInteger)self.lastContext.length;
         if (added > 0 && added < 200) {
-            if (![self.stats[@"date"] isEqualToString:[self todayKey]]) {
-                self.stats[@"date"] = [self todayKey];
-                self.stats[@"today"] = @0;
+            NSString *tk = [self todayKey];
+            if (![self.stats[@"date"] isEqualToString:tk]) {
+                // 跨天只是把「今日」归到新的一天，累计与历史天数不动
+                self.stats[@"date"] = tk;
+                id days0 = self.stats[@"days"];
+                self.stats[@"today"] = [days0 isKindOfClass:[NSDictionary class]]
+                                     ? (days0[tk] ?: @0) : @0;
             }
             self.stats[@"today"] = @([self.stats[@"today"] integerValue] + added);
             self.stats[@"total"] = @([self.stats[@"total"] integerValue] + added);
+            NSMutableDictionary *days = [self.stats[@"days"] isKindOfClass:[NSDictionary class]]
+                                      ? [self.stats[@"days"] mutableCopy] : [NSMutableDictionary dictionary];
+            days[tk] = self.stats[@"today"];
+            self.stats[@"days"] = days;
             NSTimeInterval now = [NSDate date].timeIntervalSince1970;
             self.combo = (now - self.lastTypeAt < 2.5) ? self.combo + added : added;
             self.lastTypeAt = now;

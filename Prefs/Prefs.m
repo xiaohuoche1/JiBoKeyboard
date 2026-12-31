@@ -62,7 +62,10 @@ static void JBWritePref(NSString *key, id value) {
 /// 与 Tweak.x 里 JBTabs() 的 id/显示名保持一致
 static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
     // id / 设置页标题 / 功能开关 key
-    return @[@[@"quick",   @"快捷输入码",                 @"featShortcut"],
+    return @[@[@"copy",    @"复制（选中内容）",             @"featCopy"],
+             @[@"paste",   @"粘贴",                       @"featPaste"],
+             @[@"all",     @"全选",                       @"featSelectAll"],
+             @[@"quick",   @"快捷输入码",                 @"featShortcut"],
              @[@"clip",    @"剪贴板历史",                 @"featClip"],
              @[@"code",    @"验证码 / 取件码",            @"featCode"],
              @[@"notif",   @"通知历史",                   @"featNotif"],
@@ -315,18 +318,14 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     if (_specifiers) return _specifiers;
     NSMutableArray *specs = [NSMutableArray array];
 
-    // 顺序按键盘上工具条的胶囊排：关掉哪一项，那个按钮就不出现
+    // ---------- 1 状态 ----------
     [specs addObject:[self group:@"季伯键盘" footer:[self statsHeaderText]]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
 
-    // 更新内容：新版第一次进设置页弹一次，这里也留一份可回看
-    [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（%@）", JBVersionString()]
-        footer:[NSString stringWithFormat:@"%@\n每次更新后第一次打开本页会弹一次说明，下面可以关掉。",
-                JBChangelogText(JBVersionString())]]];
-    [specs addObject:[self switchSpec:@"更新后弹说明" key:@"updNotice" def:YES]];
-
+    // ---------- 2 工具条 ----------
     [specs addObject:[self group:@"工具条按钮"
-        footer:@"这里的顺序 = 键盘上胶囊的顺序，在「按钮顺序」里拖动就会一起变。关掉某一项，键盘上对应的胶囊就不出现。"]];
+        footer:@"「复制 / 粘贴 / 全选」是直接动作，点一下就作用于当前输入框，不弹面板；其余按钮点开面板。"
+               @"这里的顺序 = 键盘上胶囊的顺序，用「按钮顺序」拖动就会一起变；关掉某一项，对应的胶囊就不出现。"]];
     PSSpecifier *edit = [PSSpecifier preferenceSpecifierNamed:@"编辑快捷输入码" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     edit->action = @selector(openShortcutEditor);
@@ -335,7 +334,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     order->action = @selector(openChipOrder);
     [specs addObject:order];
-    // 开关按用户自定义顺序排，和工具条一致
     for (NSString *tid in JBSavedChipOrder()) {
         for (NSArray<NSString *> *row in JBChipTable()) {
             if (![row[0] isEqualToString:tid]) continue;
@@ -344,9 +342,18 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         }
     }
 
+    // ---------- 3 小宠物 ----------
+    [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。形象随时可换（键盘上长按小宠物也能换下一只）。"
+               @"今日字数按天记，换 App、重装、换宠物都不会再清零。"]];
+    [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
+    PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:
+            [NSString stringWithFormat:@"小宠物形象（%@）", JBPetName(JBPetKind())]
+        target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    pet->action = @selector(openPetPicker);
+    [specs addObject:pet];
+
+    // ---------- 4 外观 ----------
     [specs addObject:[self group:@"外观与美化" footer:@"只改季伯工具条和面板的颜色，改不了微信输入法自己的按键。也可以直接在键盘上点「美化」边看边调。"]];
-    // 「配色主题」二级页在真机上是空白页（PSListItemsController 在这套 Preferences 里
-    // 读不到条目），直接去掉；主题改在键盘上「美化」面板里点色块选，即时生效。
     [specs addObject:[self switchSpec:@"深色模式自动换深空灰" key:@"skinDarkAuto" def:YES]];
     [specs addObject:[self sliderSpec:@"面板圆角" key:@"skinCornerRadius" min:0 max:20 def:12]];
     [specs addObject:[self sliderSpec:@"工具条透明度" key:@"skinOpacity" min:0.3 max:1.0 def:0.92]];
@@ -354,15 +361,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:[self sliderSpec:@"按钮间距" key:@"skinChipGap" min:0 max:24 def:7]];
     [specs addObject:[self sliderSpec:@"按钮宽度" key:@"skinChipPad" min:18 max:60 def:30]];
 
-    [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。形象可以随时换（键盘上长按小宠物也能换下一只）。"]];
-    [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
-    PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:
-            [NSString stringWithFormat:@"小宠物形象（%@）", JBPetName(JBPetKind())]
-        target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
-    pet->action = @selector(openPetPicker);
-    [specs addObject:pet];
-    [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
-
+    // ---------- 5 通知历史 ----------
     [specs addObject:[self group:@"通知历史"
         footer:@"通知只存本机。只能记录装上之后来的通知；App 自己隐藏了预览的只能记到标题。"
                @"「不记录的 App」填 bundle id，逗号分隔，如 com.alipay.iphoneclient"]];
@@ -373,17 +372,27 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     excl->action = @selector(openNotifExcludeEditor);
     [specs addObject:excl];
-    [specs addObject:[self buttonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
 
-    [specs addObject:[self group:@"数据与日志"
+    // ---------- 6 数据与清理 ----------
+    [specs addObject:[self group:@"数据与清理"
         footer:[NSString stringWithFormat:
-            @"日志：%@/JiBoKeyboard.log\n工具条不出现时，把日志里「本体 ctor 进入」「首个 inputAccessoryView 回调」两行发给季伯腾。",
+            @"清理只删对应功能的数据，不影响设置与打字统计。\n日志：%@/JiBoKeyboard.log\n"
+             "工具条不出现时，把日志里「本体 ctor 进入」「首个 inputAccessoryView 回调」两行发给季伯腾。",
             JBSharedDir()]]];
-    [specs addObject:[self switchSpec:@"调试日志" key:@"debugLog" def:NO]];
+    [specs addObject:[self buttonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
+    [specs addObject:[self buttonSpec:@"清空剪贴板历史" action:@selector(clearClipboard)]];
     [specs addObject:[self buttonSpec:@"清空草稿" action:@selector(clearDrafts)]];
     [specs addObject:[self buttonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
-    [specs addObject:[self buttonSpec:@"清空剪贴板历史" action:@selector(clearClipboard)]];
+    [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
+    [specs addObject:[self switchSpec:@"调试日志" key:@"debugLog" def:NO]];
 
+    // ---------- 7 更新内容 ----------
+    [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（%@）", JBVersionString()]
+        footer:[NSString stringWithFormat:@"%@\n每次更新后第一次打开本页会弹一次说明，下面可以关掉。",
+                JBChangelogText(JBVersionString())]]];
+    [specs addObject:[self switchSpec:@"更新后弹说明" key:@"updNotice" def:YES]];
+
+    // ---------- 8 关于 ----------
     [specs addObject:[self group:@"关于与支持"
         footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者 / 维护者：季伯腾", JBAuthorRepo]]];
     [specs addObject:[self buttonSpec:@"赞助一下（喝杯饮料）" action:@selector(showSponsor)]];
