@@ -6,7 +6,6 @@
 // 设置页和面板副标题都如实标注这个范围。全部 @try 包裹，绝不影响打字。
 
 static const void *kJBOrigFontKey = &kJBOrigFontKey;
-static const void *kJBSkinBgKey = &kJBSkinBgKey;
 
 @interface JBKeyboardManager (Skin)
 @end
@@ -34,32 +33,12 @@ static const void *kJBSkinBgKey = &kJBSkinBgKey;
     }
 }
 
-// 给一个季伯自己的视图（工具条/面板）铺背景：自定义图片优先，否则渐变
+// 给一个季伯自己的视图（工具条/面板）铺背景：渐变
+// ★ 0.3.23：删掉「自定义背景图」通道。工具条跑在微信/豆包等宿主 App 的沙盒进程里，
+//   imageWithContentsOfFile 读 /var/mobile/Library/... 会被沙盒拒绝，图片永远读不到，
+//   只能退回渐变——留着一个永远不生效的路径输入框只会误导人，故整段移除。
 - (void)skinBackgroundFor:(UIView *)host palette:(NSArray<UIColor *> *)palette
                   opacity:(double)opacity {
-    UIImageView *bgView = objc_getAssociatedObject(host, kJBSkinBgKey);
-    NSString *bgPath = JBStringPref(@"skinBgImagePath");
-    UIImage *bgImg = bgPath.length ? [UIImage imageWithContentsOfFile:bgPath] : nil;
-    if (bgImg) {
-        if (!bgView) {
-            bgView = [[UIImageView alloc] init];
-            bgView.contentMode = UIViewContentModeScaleAspectFill;
-            bgView.clipsToBounds = YES;
-            bgView.userInteractionEnabled = NO;
-            objc_setAssociatedObject(host, kJBSkinBgKey, bgView,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        bgView.image = bgImg;
-        bgView.alpha = opacity;
-        bgView.frame = host.bounds;
-        bgView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        if (bgView.superview != host) [host insertSubview:bgView atIndex:0];
-        else [host sendSubviewToBack:bgView];
-        host.backgroundColor = [UIColor clearColor];
-        return;
-    }
-    [bgView removeFromSuperview];
-    objc_setAssociatedObject(host, kJBSkinBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CAGradientLayer *g = nil;
     for (CALayer *l in host.layer.sublayers) {
         if ([l.name isEqualToString:@"JiBoSkinGradient"]) { g = (CAGradientLayer *)l; break; }

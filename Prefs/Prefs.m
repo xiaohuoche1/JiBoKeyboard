@@ -324,8 +324,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:[self sliderSpec:@"字体大小" key:@"skinFontScale" min:0.8 max:1.4 def:1.0]];
     [specs addObject:[self sliderSpec:@"按钮间距" key:@"skinChipGap" min:0 max:24 def:7]];
     [specs addObject:[self sliderSpec:@"按钮宽度" key:@"skinChipPad" min:18 max:60 def:30]];
-    [specs addObject:[self editSpec:@"背景图路径" key:@"skinBgImagePath"
-                        placeholder:@"/var/mobile/Library/JiBoKeyboard/bg.png"]];
 
     [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。形象可以随时换（键盘上长按小宠物也能换下一只）。"]];
     [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];

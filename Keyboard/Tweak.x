@@ -970,15 +970,14 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         if (JBBoolPref(@"featShortcut", YES)) [self checkShortcut:ctx];
         if (JBBoolPref(@"featDraft", YES)) [self saveDraftIfNeeded:NO];
         // 皮肤只作用于季伯工具条/面板自身（系统键盘层改不了输入法按键）。
-        // 只在配色/透明度/圆角/字号/背景图真的变了才重刷：以前每 1.2 秒无条件刷一次，
+        // 只在配色/透明度/圆角/字号真的变了才重刷：以前每 1.2 秒无条件刷一次，
         // 会把渐变层和圆角反复重建，看起来就是抽风一样的闪烁。
         if (JBBoolPref(@"featSkin", YES)) {
-            NSString *sig = [NSString stringWithFormat:@"%d|%.0f|%.2f|%.2f|%@|%d",
+            NSString *sig = [NSString stringWithFormat:@"%d|%.0f|%.2f|%.2f|%d",
                 (int)JBDoublePref(@"skinStyle", 0),
                 JBDoublePref(@"skinCornerRadius", 12),
                 JBDoublePref(@"skinOpacity", 0.92),
                 JBDoublePref(@"skinFontScale", 1.0),
-                JBStringPref(@"skinBgImagePath") ?: @"",
                 (int)[self isDark]];
             if (![sig isEqualToString:self.lastSkinSig ?: @""]) {
                 self.lastSkinSig = sig;
