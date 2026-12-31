@@ -95,10 +95,10 @@ static BOOL gDirInitializing = NO;
 
 NSString *JBPrivateDir(void) {
     static dispatch_once_t once;
+    static NSString *sLogOnceDir = nil;
     dispatch_once(&once, ^{
         gDirInitializing = YES;
         NSMutableArray<NSString *> *cands = [NSMutableArray array];
-        // 全局目录排第一：能写的进程（SpringBoard / Filza / 设置页越狱环境）就共用一份
         [cands addObjectsFromArray:JBGlobalDirList()];
         NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         if (docs.length) [cands addObject:[docs stringByAppendingPathComponent:@"JiBoKeyboard"]];
@@ -113,10 +113,17 @@ NSString *JBPrivateDir(void) {
         }
         if (!gSharedDir) gSharedDir = [NSTemporaryDirectory() copy];
         gDirInitializing = NO;
-        // 诊断：把最终选中的目录写进日志（此时递归开关已复位）
-        JBLogForce(@"目录选定 pid=%d proc=%@ dir=%@",
-                   (int)getpid(), NSProcessInfo.processInfo.processName, gSharedDir);
+        // ★ 日志绝不能在 once 块里写：写日志要 JBSharedPath → JBPrivateDir，
+        //   而 once 锁还被自己持有 → libdispatch 直接判定「递归加锁」并 SIGTRAP。
+        //   只把要打的目录记下来，等 once 块退出后再补一行。
+        sLogOnceDir = [gSharedDir copy];
     });
+    if (sLogOnceDir.length) {
+        NSString *d = sLogOnceDir;
+        sLogOnceDir = nil;   // 只打一次
+        JBLogForce(@"目录选定 pid=%d proc=%@ dir=%@",
+                   (int)getpid(), NSProcessInfo.processInfo.processName, d);
+    }
     return gSharedDir;
 }
 
@@ -750,10 +757,11 @@ void JBHelperRequestValue(NSString *key, void (^handler)(id)) {
 void JBHelperServeStart(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        JBLogForce(@"小助手通道启动 dir=%@", JBPrivateDir());
+        // 日志不放在 once 块里（同理：写日志会回头要目录，once 锁还握着就重入）
         // 收到「有进程请求/有进程改了」→ 由 Helper 侧注册的推送器处理（见 Helper.x）
         // 这里只负责装好接收端，真正的回灌动作在 Helper.x 里。
     });
+    JBLogForce(@"小助手通道启动 dir=%@", JBPrivateDir());
 }
 
 #pragma mark - 构造

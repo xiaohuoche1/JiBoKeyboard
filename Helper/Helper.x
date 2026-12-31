@@ -373,7 +373,7 @@ static void JBChangedCallback(CFNotificationCenterRef center, void *observer,
 static void JBHelperSyncStart(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        JBLogForce(@"同步引擎启动 容器数=%lu", (unsigned long)JBAllAppDirs().count);
+        // 日志挪到 once 块外：写日志会回头要目录/配置，once 锁未释放就重入会 SIGTRAP
         for (NSString *n in @[JBPrefsChangedNotif, JBSharedStoreChangedNotif, JBHelperRequestNotif]) {
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 JBChangedCallback, (__bridge CFStringRef)n, NULL,
@@ -432,6 +432,7 @@ static void JBHelperSyncStart(void) {
 %ctor {
     JBHelperServeStart();
     JBHelperSyncStart();
+    JBLogForce(@"同步引擎启动 容器数=%lu", (unsigned long)JBAllAppDirs().count);
     @autoreleasepool {
         @try {
             JBLogForce(@"季伯键盘小助手加载 process=%@ sharedDir=%@ BBServer=%@",
