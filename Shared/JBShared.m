@@ -939,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.36"; }
+NSString *JBVersionString(void) { return @"0.3.37"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.37", @"items": @[
+                @"修「保留天数 / 最多条数」点不进去：这类行由插件自己开页，PSLinkCell 没配 detail 会把触摸吞掉，现在在选中回调里直接拦下",
+                @"天数和条数只取整，不再出现「17.5 天」这种中间值",
+          ]},
           @{@"ver": @"0.3.36", @"items": @[
                 @"展开面板重做视觉：底色改成完全不透明（原来 0.98 会透出底下 App 的文字，像重影），深色/浅色各一套实色",
                 @"卡片改为实色白/深灰 + 淡描边，副标题统一次要字色；标题加大到 16，头部加一条发丝分隔线",

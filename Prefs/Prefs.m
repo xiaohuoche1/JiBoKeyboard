@@ -71,11 +71,13 @@ static void JBWritePref(NSString *key, id value) {
 @end
 
 @implementation JBValueSliderController
+- (BOOL)integerOnly { return !self.percent; }   // 天 / 条 这类只取整
 - (NSString *)displayValue:(double)v {
     if (self.percent) return [NSString stringWithFormat:@"%.0f%%", v * 100.0];
-    if (self.maxV <= 10.0 && (v - floor(v)) > 0.001)
-        return [NSString stringWithFormat:@"%.1f%@", v, self.unit ?: @""];
-    return [NSString stringWithFormat:@"%.0f%@", v, self.unit ?: @""];
+    double shown = [self integerOnly] ? round(v) : v;
+    if (![self integerOnly] && fabs(v - floor(v)) > 0.001)
+        return [NSString stringWithFormat:@"%.1f%@", shown, self.unit ?: @""];
+    return [NSString stringWithFormat:@"%.0f%@", shown, self.unit ?: @""];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -126,6 +128,7 @@ static void JBWritePref(NSString *key, id value) {
 }
 - (void)sliderChanged:(UISlider *)sl {
     double v = (double)sl.value;
+    if ([self integerOnly]) v = round(v);   // 17.5 天这种没意义的中间值直接收成整数
     self.valueLabel.text = [self displayValue:v];
     JBWritePref(self.prefKey, @(v));
 }
@@ -304,6 +307,20 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 @implementation JiBoKeyboardRootController
 
+/// PSLinkCell 只有在 detail 指了二级控制器时才会跳页，我们这种「自己开页」的行会被吞掉触摸。
+/// 所以在选中回调里拦下来，直接按 jbKey 打开数值调节页。
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *sp = nil;
+    @try { sp = [self specifierAtIndexPath:indexPath]; } @catch (id e) {}
+    if (sp && [[sp propertyForKey:@"jbValueRow"] boolValue]) {
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        [self openValueSlider:sp];
+        return;
+    }
+    [super tableView:tableView didSelectRowAtIndexPath:indexPath];
+}
+
+
 - (PSSpecifier *)switchSpec:(NSString *)name key:(NSString *)key def:(BOOL)def {
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
         set:@selector(setValue:specifier:) get:@selector(getValue:)
@@ -341,6 +358,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [sp setProperty:@(def) forKey:@"jbDef"];
     [sp setProperty:unit ?: @"" forKey:@"jbUnit"];
     [sp setProperty:@(percent) forKey:@"jbPercent"];
+    [sp setProperty:@YES forKey:@"jbValueRow"];   // 标记：自己跳页，别交给 PSLinkCell 找 detail
     sp->action = @selector(openValueSlider);
     return sp;
 }
@@ -348,8 +366,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 - (NSString *)shownValueForKey:(NSString *)key def:(double)def unit:(NSString *)unit percent:(BOOL)percent {
     double v = JBDoublePref(key, def);
     if (percent) return [NSString stringWithFormat:@"%.0f%%", v * 100.0];
-    if (fabs(v - floor(v)) > 0.001) return [NSString stringWithFormat:@"%.1f%@", v, unit ?: @""];
-    return [NSString stringWithFormat:@"%.0f%@", v, unit ?: @""];
+    return [NSString stringWithFormat:@"%.0f%@", round(v), unit ?: @""];   // 17.5 天 → 18 天
 }
 
 - (PSSpecifier *)buttonSpec:(NSString *)name action:(SEL)action {
