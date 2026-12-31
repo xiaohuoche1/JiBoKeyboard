@@ -1919,6 +1919,107 @@ static void JBHookWKContentView(void) {
     }
 }
 
+#pragma mark - 通用兜底：任何自定义输入控件都挂上（0.3.43）
+
+// 有些 App（闲鱼这类自绘输入框、Swift 子类）不是用 UITextField/UITextView 原生的
+// inputAccessoryView，而是自己在子类里重写了一个；%hook 只挂在基类上，
+// 子类重写后我们的实现就被完全绕开 → 该 App 永远没有工具条。
+// 这里在运行时扫一遍已加载的类，凡是「像输入框（有 selectedTextRange）且自己声明了
+// inputAccessoryView / inputAccessoryViewController」的类，全部 swizzle 到统一转发。
+
+static UIView *JBGenericAccessory(id self, SEL _cmd);
+static UIViewController *JBGenericAccessoryVC(id self, SEL _cmd);
+
+// 沿继承链找到「真正的原始实现」：第一个 IMP 不是我们自己那两个 trampoline 的
+static IMP JBOriginalAccessoryIMP(id obj, SEL sel) {
+    @try {
+        for (Class c = object_getClass(obj); c; c = class_getSuperclass(c)) {
+            Method m = class_getInstanceMethod(c, sel);
+            if (!m) break;
+            IMP imp = method_getImplementation(m);
+            if (imp && imp != (IMP)JBGenericAccessory && imp != (IMP)JBGenericAccessoryVC) return imp;
+        }
+    } @catch (id e) {}
+    return NULL;
+}
+
+static UIView *JBGenericAccessory(id self, SEL _cmd) {
+    IMP orig = JBOriginalAccessoryIMP(self, _cmd);
+    UIView *o = orig ? ((UIView *(*)(id, SEL))orig)(self, _cmd) : nil;
+    @try {
+        if (![self isKindOfClass:[UIResponder class]]) return o;
+        return JBAccessoryForResponder((UIResponder *)self, o);
+    } @catch (id e) {
+        return o;
+    }
+}
+
+static UIViewController *JBGenericAccessoryVC(id self, SEL _cmd) {
+    IMP orig = JBOriginalAccessoryIMP(self, _cmd);
+    UIViewController *vc = orig ? ((UIViewController *(*)(id, SEL))orig)(self, _cmd) : nil;
+    @try {
+        if (vc && JBShouldRunInProcess() && JBBoolPref(@"enabled", YES)) {
+            objc_setAssociatedObject(self, kJBAccessoryVCKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return nil;   // 让它走 inputAccessoryView，由我们合并
+        }
+    } @catch (id e) {}
+    return vc;
+}
+
+static void JBSwizzleAccessoryClasses(void) {
+    @try {
+        int n = objc_getClassList(NULL, 0);
+        if (n <= 0) return;
+        Class *list = (Class *)malloc(sizeof(Class) * (size_t)n);
+        if (!list) return;
+        n = objc_getClassList(list, n);
+        int acc = 0, vcs = 0;
+        for (int i = 0; i < n; i++) {
+            Class cls = list[i];
+            if (!cls) continue;
+            const char *cname = class_getName(cls);
+            if (!cname) continue;
+            if (cls == [UITextField class] || cls == [UITextView class]) continue;
+            if (strncmp(cname, "JB", 2) == 0) continue;             // 自己的类
+            if (strcmp(cname, "WKContentView") == 0) continue;      // 已单独 hook
+            if (strstr(cname, "KeyboardImpl") || strstr(cname, "TextEffects")) continue;
+            if (![cls isSubclassOfClass:[UIView class]] &&
+                ![cls isSubclassOfClass:[UIViewController class]]) continue;
+            // 「像输入框」：有 selectedTextRange（UITextInput 的必需方法）
+            if (!class_getInstanceMethod(cls, @selector(selectedTextRange))) continue;
+
+            unsigned int mc = 0;
+            Method *methods = class_copyMethodList(cls, &mc);
+            BOOL declaresAcc = NO, declaresVC = NO;
+            for (unsigned int k = 0; k < mc; k++) {
+                SEL s = method_getName(methods[k]);
+                if (sel_isEqual(s, @selector(inputAccessoryView))) declaresAcc = YES;
+                else if (sel_isEqual(s, @selector(inputAccessoryViewController))) declaresVC = YES;
+            }
+            if (methods) free(methods);
+
+            if (declaresAcc) {
+                Method m = class_getInstanceMethod(cls, @selector(inputAccessoryView));
+                if (m && method_getImplementation(m) != (IMP)JBGenericAccessory) {
+                    method_setImplementation(m, (IMP)JBGenericAccessory);
+                    acc++;
+                }
+            }
+            if (declaresVC) {
+                Method m = class_getInstanceMethod(cls, @selector(inputAccessoryViewController));
+                if (m && method_getImplementation(m) != (IMP)JBGenericAccessoryVC) {
+                    method_setImplementation(m, (IMP)JBGenericAccessoryVC);
+                    vcs++;
+                }
+            }
+        }
+        free(list);
+        JBLogForce(@"通用 accessory swizzle：%d 个自定义输入类（view），%d 个（viewController）", acc, vcs);
+    } @catch (id e) {
+        JBLogForce(@"通用 accessory swizzle 异常: %@", e);
+    }
+}
+
 static void JBPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
                                    CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     (void)center; (void)observer; (void)object; (void)userInfo;
@@ -1963,6 +2064,11 @@ static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer
                 JBPrefsPushedCallback, (__bridge CFStringRef)JBSharedPushedNotif,
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
             JBHookWKContentView();
+            // ★ 0.3.43：通用兜底扫两次（App 可能懒加载输入相关类）
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ JBSwizzleAccessoryClasses(); });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ JBSwizzleAccessoryClasses(); });
             NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
             [nc addObserverForName:UIKeyboardWillShowNotification object:nil
                              queue:NSOperationQueue.mainQueue

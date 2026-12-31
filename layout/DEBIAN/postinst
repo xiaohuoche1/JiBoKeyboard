@@ -1,5 +1,5 @@
 #!/bin/sh
-# 季伯键盘安装脚本（0.3.42）
+# 季伯键盘安装脚本（0.3.43）
 # 1) 建共享目录并修权限
 # 2) dylib 归位到 /usr/lib/TweakInject（roothide 的 ElleKit 只扫这里）
 # 3) 扫描本机所有 App，把完整 bundle id 名单重写进 Filter/Bundles
@@ -15,7 +15,7 @@ for C in chmod /bin/chmod /usr/bin/chmod /var/jb/usr/bin/chmod /var/jb/bin/chmod
     if "$C" 0777 "$LOGDIR" "$CACHEDIR" 2>/dev/null; then break; fi
 done
 
-# ★ 0.3.42：路径必须按实际存在的那份来定。
+# ★ 0.3.43：路径必须按实际存在的那份来定。
 #   无根包文件落在 /var/jb/usr/lib/TweakInject，隐根落在 /usr/lib/TweakInject；
 #   以前写死 /usr/lib/TweakInject，无根机上体检/写名单全打在空目录上，
 #   日志里看着「ok」但名单其实没更新。
@@ -38,7 +38,7 @@ fi
 LOG="$LOGDIR/install.log"
 
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.42"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.43"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
     echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
     # ★ 0.3.22：dylib 由 dpkg 直接落在 /usr/lib/TweakInject（见 Makefile INSTALL_PATH），
@@ -87,7 +87,7 @@ LOG="$LOGDIR/install.log"
 
 # ---------------------------------------------------------------
 # ---------------------------------------------------------------
-# ★ 0.3.42：这里以前直接同步扫本机全部 App，dpkg 的「Setting up …」会卡好几分钟
+# ★ 0.3.43：这里以前直接同步扫本机全部 App，dpkg 的「Setting up …」会卡好几分钟
 #   （用户实测每次都停在这一行）。现在只 fork 一个后台任务就立刻返回，
 #   扫描在 jibokb_scan.sh 里慢慢做完，写完名单下次 App 启动即生效。
 # ---------------------------------------------------------------
@@ -105,5 +105,5 @@ if [ -f "$SCAN" ]; then
 else
     echo "[$(date '+%m-%d %H:%M:%S')] 缺少 $SCAN，跳过名单重扫" >> "$LOG"
 fi
-echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.42 完成" >> "$LOG"
+echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.43 完成" >> "$LOG"
 exit 0
