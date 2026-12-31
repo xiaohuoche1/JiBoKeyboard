@@ -939,13 +939,18 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.33"; }
+NSString *JBVersionString(void) { return @"0.3.34"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.34", @"items": @[
+                @"设置页整体重排为 7 组：季伯键盘 → 工具条 → 小宠物 → 通知历史 → 数据与清理 → 更新内容 → 关于",
+                @"所有数值项都带标题和当前值（如「保留天数（7 天）」），点进去是带大号数值的滑块页，拖动即时生效",
+                @"删掉重复/无效项：外观与美化整组（圆角、透明度、字体、间距、宽度五个滑块在美化面板里都能调）、深色自动换深空灰开关（工具条已自动跟随输入法底色）",
+          ]},
           @{@"ver": @"0.3.33", @"items": @[
                 @"设置页删掉五个没标题也不生效的滑块（面板圆角/透明度/字体/间距/宽度）——这些统一在键盘「美化」面板里调，边调边看",
                 @"外观与美化只剩「深色自动换深空灰」和「工具条双排」两个开关",

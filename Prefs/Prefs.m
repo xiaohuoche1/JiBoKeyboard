@@ -57,6 +57,80 @@ static void JBWritePref(NSString *key, id value) {
 }
 @end
 
+#pragma mark - 数值调节（带标题、当前值）
+
+// 系统的 PSSliderCell 在真机上标题不显示、初值还错（显示 0.0 / 18.0 这种），
+// 所以数值项统一改成「列表里显示当前值 → 点进二级页拖滑块」，标题和数值都看得见。
+@interface JBValueSliderController : UIViewController
+@property (nonatomic, copy) NSString *prefKey;
+@property (nonatomic, copy) NSString *unit;          // 如 天 / 条 / %（可空）
+@property (nonatomic, assign) double minV, maxV, defV;
+@property (nonatomic, assign) BOOL percent;          // YES：0.3~1 显示成 30%~100%
+@property (nonatomic, strong) UILabel *valueLabel;
+@property (nonatomic, strong) UISlider *slider;
+@end
+
+@implementation JBValueSliderController
+- (NSString *)displayValue:(double)v {
+    if (self.percent) return [NSString stringWithFormat:@"%.0f%%", v * 100.0];
+    if (self.maxV <= 10.0 && (v - floor(v)) > 0.001)
+        return [NSString stringWithFormat:@"%.1f%@", v, self.unit ?: @""];
+    return [NSString stringWithFormat:@"%.0f%@", v, self.unit ?: @""];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.title = self.title ?: @"调节";
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 24, self.view.bounds.size.width - 32, 150)];
+    card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    card.layer.cornerRadius = 12;
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.view addSubview:card];
+
+    self.valueLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 14, card.bounds.size.width - 32, 44)];
+    self.valueLabel.font = [UIFont boldSystemFontOfSize:34];
+    self.valueLabel.textColor = JBPrimaryColor();
+    self.valueLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [card addSubview:self.valueLabel];
+
+    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(16, 56, card.bounds.size.width - 32, 18)];
+    cap.text = self.title;
+    cap.font = [UIFont systemFontOfSize:12.5];
+    cap.textColor = [UIColor secondaryLabelColor];
+    cap.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [card addSubview:cap];
+
+    UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(16, 88, card.bounds.size.width - 32, 32)];
+    sl.minimumValue = (float)self.minV;
+    sl.maximumValue = (float)self.maxV;
+    sl.continuous = YES;
+    sl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    double cur = JBDoublePref(self.prefKey, self.defV);
+    sl.value = (float)MIN(MAX(cur, self.minV), self.maxV);
+    sl.tintColor = JBPrimaryColor();
+    [sl addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [card addSubview:sl];
+    self.slider = sl;
+
+    self.valueLabel.text = [self displayValue:sl.value];
+
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(16, 190, self.view.bounds.size.width - 32, 60)];
+    hint.numberOfLines = 0;
+    hint.font = [UIFont systemFontOfSize:12.5];
+    hint.textColor = [UIColor secondaryLabelColor];
+    hint.text = [NSString stringWithFormat:@"范围 %.0f ~ %.0f%@，默认 %.0f%@。拖动即时生效，回到上一页会显示当前值。",
+                 self.minV, self.maxV, self.unit ?: @"", self.defV, self.unit ?: @""];
+    hint.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.view addSubview:hint];
+}
+- (void)sliderChanged:(UISlider *)sl {
+    double v = (double)sl.value;
+    self.valueLabel.text = [self displayValue:v];
+    JBWritePref(self.prefKey, @(v));
+}
+@end
+
 #pragma mark - 按钮排序
 
 /// 与 Tweak.x 里 JBTabs() 的 id/显示名保持一致
@@ -242,20 +316,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     return s;
 }
 
-- (PSSpecifier *)sliderSpec:(NSString *)name key:(NSString *)key
-                        min:(double)min max:(double)max def:(double)def {
-    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
-        set:@selector(setValue:specifier:) get:@selector(getValue:)
-        detail:nil cell:PSSliderCell edit:nil];
-    [s setProperty:key forKey:@"jbKey"];
-    [s setProperty:@(def) forKey:@"jbDefault"];
-    [s setProperty:@(min) forKey:@"min"];
-    [s setProperty:@(max) forKey:@"max"];
-    [s setProperty:@YES forKey:@"showValue"];
-    [s setProperty:JBPrefsDomain forKey:@"defaults"];
-    return s;
-}
-
 - (PSSpecifier *)editSpec:(NSString *)name key:(NSString *)key placeholder:(NSString *)ph {
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
         set:@selector(setValue:specifier:) get:@selector(getValue:)
@@ -265,6 +325,31 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     if (ph) [s setProperty:ph forKey:@"placeholder"];
     [s setProperty:JBPrefsDomain forKey:@"defaults"];
     return s;
+}
+
+/// 数值项在列表里直接显示当前值，点进去是带标题的滑块页（代替标题渲染不出来的 PSSliderCell）
+- (PSSpecifier *)valueSpec:(NSString *)name key:(NSString *)key
+                       min:(double)min max:(double)max def:(double)def
+                      unit:(NSString *)unit percent:(BOOL)percent {
+    NSString *shown = [self shownValueForKey:key def:def unit:unit percent:percent];
+    PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:
+            [NSString stringWithFormat:@"%@（%@）", name, shown]
+        target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    [sp setProperty:key forKey:@"jbKey"];
+    [sp setProperty:@(min) forKey:@"jbMin"];
+    [sp setProperty:@(max) forKey:@"jbMax"];
+    [sp setProperty:@(def) forKey:@"jbDef"];
+    [sp setProperty:unit ?: @"" forKey:@"jbUnit"];
+    [sp setProperty:@(percent) forKey:@"jbPercent"];
+    sp->action = @selector(openValueSlider);
+    return sp;
+}
+
+- (NSString *)shownValueForKey:(NSString *)key def:(double)def unit:(NSString *)unit percent:(BOOL)percent {
+    double v = JBDoublePref(key, def);
+    if (percent) return [NSString stringWithFormat:@"%.0f%%", v * 100.0];
+    if (fabs(v - floor(v)) > 0.001) return [NSString stringWithFormat:@"%.1f%@", v, unit ?: @""];
+    return [NSString stringWithFormat:@"%.0f%@", v, unit ?: @""];
 }
 
 - (PSSpecifier *)buttonSpec:(NSString *)name action:(SEL)action {
@@ -319,21 +404,24 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     NSMutableArray *specs = [NSMutableArray array];
 
     // ---------- 1 状态 ----------
-    [specs addObject:[self group:@"季伯键盘" footer:[self statsHeaderText]]];
+    [specs addObject:[self group:@"季伯键盘"
+        footer:[NSString stringWithFormat:@"%@\n工具条底色自动跟随输入法（系统键盘灰 / 深灰），不用再手动选。",
+                [self statsHeaderText]]]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
 
     // ---------- 2 工具条 ----------
-    [specs addObject:[self group:@"工具条按钮"
-        footer:@"「复制 / 粘贴 / 全选」是直接动作，点一下就作用于当前输入框，不弹面板；其余按钮点开面板。"
-               @"这里的顺序 = 键盘上胶囊的顺序，用「按钮顺序」拖动就会一起变；关掉某一项，对应的胶囊就不出现。"]];
-    PSSpecifier *edit = [PSSpecifier preferenceSpecifierNamed:@"编辑快捷输入码" target:self
-        set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
-    edit->action = @selector(openShortcutEditor);
-    [specs addObject:edit];
+    [specs addObject:[self group:@"工具条"
+        footer:@"「复制 / 粘贴 / 全选」是直接动作，点一下作用于当前输入框；其中「复制」直接复制整框文字。"
+               @"其余按钮点开面板。列表顺序 = 键盘上胶囊顺序，用「按钮顺序」拖动即可调整。"]];
     PSSpecifier *order = [PSSpecifier preferenceSpecifierNamed:@"按钮顺序（拖动调整）" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     order->action = @selector(openChipOrder);
     [specs addObject:order];
+    PSSpecifier *edit = [PSSpecifier preferenceSpecifierNamed:@"编辑快捷输入码" target:self
+        set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+    edit->action = @selector(openShortcutEditor);
+    [specs addObject:edit];
+    [specs addObject:[self switchSpec:@"工具条双排（一排放不下换两排）" key:@"skinTwoRow" def:NO]];
     for (NSString *tid in JBSavedChipOrder()) {
         for (NSArray<NSString *> *row in JBChipTable()) {
             if (![row[0] isEqualToString:tid]) continue;
@@ -343,8 +431,9 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     }
 
     // ---------- 3 小宠物 ----------
-    [specs addObject:[self group:@"小宠物" footer:@"打字就长经验，连击 20 下会蹦一下。形象随时可换（键盘上长按小宠物也能换下一只）。"
-               @"今日字数按天记，换 App、重装、换宠物都不会再清零。"]];
+    [specs addObject:[self group:@"小宠物"
+        footer:@"打字就长经验，连击会蹦一下。今日字数按天记，换 App、重装、换宠物都不会清零。"
+               @"圆角 / 透明度 / 字体 / 间距等外观参数在键盘上点「美化」面板调，边调边看。"]];
     [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
     PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:
             [NSString stringWithFormat:@"小宠物形象（%@）", JBPetName(JBPetKind())]
@@ -352,52 +441,41 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     pet->action = @selector(openPetPicker);
     [specs addObject:pet];
 
-    // ---------- 4 外观 ----------
-    [specs addObject:[self group:@"外观与美化" footer:@"圆角、透明度、字体大小、按钮间距与宽度，直接在键盘上点「美化」面板调，边调边看，这里不再重复放滑块。"
-               @"「工具条双排」：胶囊一排放不下时改成两排（工具条高 42→74pt），第一排摆满自动换行。"]];
-    [specs addObject:[self switchSpec:@"深色模式自动换深空灰" key:@"skinDarkAuto" def:YES]];
-    [specs addObject:[self switchSpec:@"工具条双排" key:@"skinTwoRow" def:NO]];
-    // 面板圆角 / 透明度 / 字体 / 按钮间距宽度 这五个滑块在设置页里既没标题也不生效，
-    // 统一删掉——同一批参数在键盘上「美化」面板里都能调，而且即时预览。
-
-    // ---------- 5 通知历史 ----------
+    // ---------- 4 通知历史 ----------
     [specs addObject:[self group:@"通知历史"
-        footer:@"通知只存本机。只能记录装上之后来的通知；App 自己隐藏了预览的只能记到标题。"
-               @"「不记录的 App」填 bundle id，逗号分隔，如 com.alipay.iphoneclient"]];
-    [specs addObject:[self sliderSpec:@"保留天数" key:@"notifKeepDays" min:1 max:30 def:7]];
-    [specs addObject:[self sliderSpec:@"最多条数" key:@"notifMaxCount" min:50 max:500 def:200]];
+        footer:@"通知只存本机，只能记录装上之后来的通知；App 隐藏了预览的只能记到标题。"]];
+    [specs addObject:[self valueSpec:@"保留天数" key:@"notifKeepDays" min:1 max:30 def:7 unit:@" 天" percent:NO]];
+    [specs addObject:[self valueSpec:@"最多条数" key:@"notifMaxCount" min:50 max:500 def:200 unit:@" 条" percent:NO]];
     [specs addObject:[self switchSpec:@"敏感内容打码显示" key:@"notifMaskSensitive" def:YES]];
     PSSpecifier *excl = [PSSpecifier preferenceSpecifierNamed:@"不记录的 App" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     excl->action = @selector(openNotifExcludeEditor);
     [specs addObject:excl];
 
-    // ---------- 6 数据与清理 ----------
+    // ---------- 5 数据与清理 ----------
     [specs addObject:[self group:@"数据与清理"
         footer:[NSString stringWithFormat:
-            @"清理只删对应功能的数据，不影响设置与打字统计。\n日志：%@/JiBoKeyboard.log\n"
-             "工具条不出现时，把日志里「本体 ctor 进入」「首个 inputAccessoryView 回调」两行发给季伯腾。",
+            @"清理只删对应功能的数据，不动设置与打字统计。\n日志：%@/JiBoKeyboard.log",
             JBSharedDir()]]];
     [specs addObject:[self buttonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
     [specs addObject:[self buttonSpec:@"清空剪贴板历史" action:@selector(clearClipboard)]];
     [specs addObject:[self buttonSpec:@"清空草稿" action:@selector(clearDrafts)]];
     [specs addObject:[self buttonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
     [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
-    [specs addObject:[self switchSpec:@"调试日志" key:@"debugLog" def:NO]];
+    [specs addObject:[self switchSpec:@"调试日志（排障用）" key:@"debugLog" def:NO]];
 
-    // ---------- 7 更新内容 ----------
+    // ---------- 6 更新内容 ----------
     [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（%@）", JBVersionString()]
-        footer:[NSString stringWithFormat:@"%@\n每次更新后第一次打开本页会弹一次说明，下面可以关掉。",
+        footer:[NSString stringWithFormat:@"%@\n每次更新后第一次打开本页弹一次说明，下面可关。",
                 JBChangelogText(JBVersionString())]]];
     [specs addObject:[self switchSpec:@"更新后弹说明" key:@"updNotice" def:YES]];
 
-    // ---------- 8 关于 ----------
+    // ---------- 7 关于 ----------
     [specs addObject:[self group:@"关于与支持"
         footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者 / 维护者：季伯腾", JBAuthorRepo]]];
     [specs addObject:[self buttonSpec:@"赞助一下（喝杯饮料）" action:@selector(showSponsor)]];
     [specs addObject:[self buttonSpec:[NSString stringWithFormat:@"加入 QQ 群（%ld）", (long)JBQQGroupUin]
                                action:@selector(joinQQGroup)]];
-    // 软件源入口固定在本页最后一个
     [specs addObject:[self buttonSpec:@"打开季伯软件源（Sileo / Zebra）"
                                action:@selector(openAuthorRepo)]];
 
@@ -481,6 +559,22 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     c.prefKey = @"notifExcludeApps";
     c.hint = @"填不想记录通知的 App 的 bundle id，多个用逗号分隔。\n例：com.alipay.iphoneclient, com.tencent.xin";
     c.title = @"不记录的 App";
+    [self.navigationController pushViewController:c animated:YES];
+}
+
+- (void)openValueSlider:(PSSpecifier *)sp {
+    JBValueSliderController *c = [[JBValueSliderController alloc] initWithNibName:nil bundle:nil];
+    NSString *name = [sp name] ?: @"调节";
+    NSRange r = [name rangeOfString:@"（"];
+    if (r.location != NSNotFound) name = [name substringToIndex:r.location];
+    c.title = name;
+    c.prefKey = [sp propertyForKey:@"jbKey"];
+    c.minV = [[sp propertyForKey:@"jbMin"] doubleValue];
+    c.maxV = [[sp propertyForKey:@"jbMax"] doubleValue];
+    c.defV = [[sp propertyForKey:@"jbDef"] doubleValue];
+    NSString *u = [sp propertyForKey:@"jbUnit"];
+    c.unit = [u isKindOfClass:[NSString class]] && u.length ? u : nil;
+    c.percent = [[sp propertyForKey:@"jbPercent"] boolValue];
     [self.navigationController pushViewController:c animated:YES];
 }
 
