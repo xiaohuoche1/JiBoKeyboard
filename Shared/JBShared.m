@@ -939,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.44"; }
+NSString *JBVersionString(void) { return @"0.3.45"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.45", @"items": @[
+                @"修「日志里看不到微信/豆包/闲鱼」：沙盒 App 写不进 /var/mobile/Library/JiBoKeyboard，它们的日志一直落在自己容器的 Documents/JiBoKeyboard 里，主日志只剩 Sileo、Filza 那几个非沙盒进程 —— 看着像没注入，其实只是写不进来。现在小助手每 8 秒把各容器日志并回主日志，一份文件看全",
+                @"内容同 0.3.44：0.3.42 基础上只加闲鱼（仅该进程补挂自定义输入类），并带上这版日志并流",
+          ]},
           @{@"ver": @"0.3.44", @"items": @[
                 @"基于 0.3.42，只加闲鱼：闲鱼聊天输入框是自绘的、在子类里重写了 inputAccessoryView，基类 hook 被绕开。这一版只在 com.taobao.idlefish 进程里补挂自定义输入类，其它 App 行为与 0.3.42 完全一致",
                 @"0.3.43「所有 App 全类扫描」那一版已撤回，不再下发",

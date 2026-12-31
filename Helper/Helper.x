@@ -399,6 +399,44 @@ static NSInteger JBPushPrefsToAll(void) {
 }
 
 /// 共享数据（验证码/草稿/统计/通知/前台）也按「最新最全」合并后回灌
+#pragma mark - 沙盒 App 日志并回主日志（0.3.45）
+
+// 关键事实：沙盒 App 写不进 /var/mobile/Library/JiBoKeyboard（沙盒限制），
+// JBPrivateDir 会自动退到自己容器的 Documents/JiBoKeyboard，日志就留在那儿。
+// 结果主日志里只能看到 Sileo/Filza/Preferences 这些非沙盒进程，
+// 微信/豆包/闲鱼这些真正的宿主一行都没有 —— 看起来像「没注入」，其实只是写不进来。
+// 小助手跑在 SpringBoard（有权限），每轮对账时把各容器的日志并回主日志。
+static void JBMergeAppLogs(void) {
+    @try {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *mainPath = JBSharedPath(@"JiBoKeyboard.log");
+        NSArray *dirs = JBAllAppDirs();
+        for (NSString *dir in dirs) {
+            NSString *p = [dir stringByAppendingPathComponent:@"JiBoKeyboard.log"];
+            if (!p.length || [p isEqualToString:mainPath]) continue;
+            NSDictionary *attr = [fm attributesOfItemAtPath:p error:nil];
+            unsigned long long sz = [attr[NSFileSize] unsignedLongLongValue];
+            if (sz == 0) continue;
+            NSData *data = [NSData dataWithContentsOfFile:p];
+            if (!data.length) continue;
+            // 先清空源文件，避免下一轮重复搬同一段
+            [fm createFileAtPath:p contents:[NSData data] attributes:nil];
+            NSString *txt = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (!txt.length) continue;
+            if (txt.length > 200000) txt = [txt substringFromIndex:txt.length - 200000];
+            NSData *out = [txt dataUsingEncoding:NSUTF8StringEncoding];
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:mainPath];
+            if (!fh) {
+                [out writeToFile:mainPath atomically:YES];
+            } else {
+                [fh seekToEndOfFile];
+                [fh writeData:out];
+                [fh closeFile];
+            }
+        }
+    } @catch (id e) {}
+}
+
 static void JBPushSharedToAll(void) {
     NSArray<NSString *> *keys = JBSharedKeys();
     NSMutableDictionary<NSString *, id> *merged = [NSMutableDictionary dictionary];
@@ -631,6 +669,7 @@ static void JBHelperSyncStart(void) {
                     (uint64_t)(8.0 * NSEC_PER_SEC),
                     (uint64_t)(1.0 * NSEC_PER_SEC));
                 dispatch_source_set_event_handler(timer, ^{
+                    @try { JBMergeAppLogs(); } @catch (id e) {}
                     @try {
                         NSDictionary *best = JBNewestPrefsAcross();
                         if (!best.count) return;
