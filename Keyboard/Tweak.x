@@ -97,6 +97,10 @@ static NSArray<NSDictionary *> *JBOrderedTabs(void) {
 - (void)saveStats;
 - (void)scheduleReloadInputViews;
 - (void)bouncePet;
+- (void)playPetAnim:(NSString *)kind;      // 打字时的小动作：跳/转/歪头/眨眼/抖一抖/鼓一下
+- (void)floatPetText:(NSString *)text color:(UIColor *)color;   // 宠物头顶飘字
+- (void)celebratePet;                     // 升级/大连击：放大 + 光晕 + 飘字
+- (void)updatePetMood;                    // 长时间不敲字就打瞌睡（Zzz），一敲就醒
 - (void)petLongPressed:(UILongPressGestureRecognizer *)g;   // 长按小宠物换下一只
 - (void)petTapped;
 - (void)layoutChips;                    // 按钮间距/胶囊宽度改了就地重排
@@ -113,6 +117,11 @@ static NSArray<NSDictionary *> *JBOrderedTabs(void) {
 @property (nonatomic, copy, nullable) NSString *toolbarSigValue;
 @property (nonatomic, assign) NSTimeInterval lastPrefsAsk;
 @property (nonatomic, assign) NSTimeInterval lastStatsFlush;
+@property (nonatomic, assign) NSTimeInterval lastPetAnimAt;
+@property (nonatomic, assign) NSInteger lastComboMilestone;
+@property (nonatomic, assign) NSInteger petLevelSeen;
+@property (nonatomic, assign) BOOL petSleeping;
+@property (nonatomic, weak, nullable) UILabel *petZzz;
 - (NSArray<NSDictionary *> *)scanTypos:(NSString *)ctx;
 @end
 
@@ -1158,6 +1167,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             [NSDate date].timeIntervalSince1970 - self.lastStatsFlush > 2.0)
             [self saveStats];
         [self refreshPetLabel];
+        [self updatePetMood];
     } @catch (id e) {
         JBLog(@"tick 异常: %@", e);
     }
@@ -1187,6 +1197,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     self.stats = merged ? [merged mutableCopy] : [NSMutableDictionary dictionary];
     if (!self.stats[@"total"]) self.stats[@"total"] = @0;
     if (!self.stats[@"today"]) self.stats[@"today"] = @0;
+    if (self.petLevelSeen == 0) self.petLevelSeen = [self petLevel];
 }
 
 - (void)saveStats {
@@ -1251,7 +1262,33 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             for (NSInteger i = 0; i < MIN(added, 20); i++)
                 [self.typeStamps addObject:@(now)];
             self.statsDirty = YES;   // 每敲一个字就写一次文件太重，合并到 tick 里落盘
-            [self bouncePet];
+
+            // 小动作：随机来一个（跳 / 点头 / 歪头 / 眨眼 / 抖一抖 / 鼓一下）
+            if (JBBoolPref(@"featPetAnim", YES)) {
+                NSArray<NSString *> *moves = @[@"jump", @"nod", @"tilt", @"blink", @"wiggle", @"pulse"];
+                [self playPetAnim:moves[arc4random_uniform((uint32_t)moves.count)]];
+            }
+
+            // 技能：连击里程碑 + 升级庆祝
+            if (JBBoolPref(@"featPetSkill", YES)) {
+                NSInteger milestone = 0;
+                for (NSNumber *m in @[@20, @50, @100, @200, @400])
+                    if (self.combo >= m.integerValue) milestone = m.integerValue;
+                if (milestone == 0) self.lastComboMilestone = 0;
+                if (milestone > 0 && milestone != self.lastComboMilestone) {
+                    self.lastComboMilestone = milestone;
+                    [self celebratePet];
+                    [self floatPetText:[NSString stringWithFormat:@"连击 ×%ld", (long)milestone]
+                                 color:JBAccentColor()];
+                }
+                NSInteger lv = [self petLevel];
+                if (self.petLevelSeen > 0 && lv > self.petLevelSeen) {
+                    [self celebratePet];
+                    [self floatPetText:[NSString stringWithFormat:@"升级到 Lv.%ld", (long)lv]
+                                 color:JBPrimaryColor()];
+                }
+                self.petLevelSeen = lv;
+            }
         }
     } else if (ctx.length < self.lastContext.length) {
         self.combo = 0;
@@ -1300,14 +1337,173 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 - (void)bouncePet {
+    [self playPetAnim:@"jump"];
+}
+
+/// 宠物小动作：每次敲字按概率随机来一个，太频繁就跳过（0.45 秒内只动一次）。
+- (void)playPetAnim:(NSString *)kind {
     if (!self.petFace) return;
-    [UIView animateWithDuration:0.10 animations:^{
-        self.petFace.transform = CGAffineTransformMakeScale(1.18, 0.92);
-    } completion:^(BOOL finished) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (![kind isEqualToString:@"celebrate"] && now - self.lastPetAnimAt < 0.45) return;
+    self.lastPetAnimAt = now;
+    UIImageView *face = self.petFace;
+    [face.layer removeAllAnimations];
+
+    if ([kind isEqualToString:@"jump"]) {
+        [UIView animateWithDuration:0.10 animations:^{
+            face.transform = CGAffineTransformMakeTranslation(0, -6);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.12 animations:^{
+                face.transform = CGAffineTransformMakeScale(1.10, 0.92);
+            } completion:^(BOOL f2) {
+                [UIView animateWithDuration:0.14 animations:^{
+                    face.transform = CGAffineTransformIdentity;
+                }];
+            }];
+        }];
+    } else if ([kind isEqualToString:@"spin"]) {
+        [UIView animateWithDuration:0.12 animations:^{
+            face.transform = CGAffineTransformMakeRotation(0.22);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.16 animations:^{
+                face.transform = CGAffineTransformMakeRotation(-0.16);
+            } completion:^(BOOL f2) {
+                [UIView animateWithDuration:0.12 animations:^{
+                    face.transform = CGAffineTransformIdentity;
+                }];
+            }];
+        }];
+    } else if ([kind isEqualToString:@"tilt"]) {
         [UIView animateWithDuration:0.16 animations:^{
-            self.petFace.transform = CGAffineTransformIdentity;
+            face.transform = CGAffineTransformMakeRotation(-0.20);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.20 animations:^{
+                face.transform = CGAffineTransformIdentity;
+            }];
+        }];
+    } else if ([kind isEqualToString:@"nod"]) {
+        [UIView animateWithDuration:0.09 animations:^{
+            face.transform = CGAffineTransformMakeTranslation(0, 4);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.13 animations:^{
+                face.transform = CGAffineTransformIdentity;
+            }];
+        }];
+    } else if ([kind isEqualToString:@"blink"]) {
+        [UIView animateWithDuration:0.07 animations:^{
+            face.transform = CGAffineTransformMakeScale(1.0, 0.25);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.10 animations:^{
+                face.transform = CGAffineTransformIdentity;
+            }];
+        }];
+    } else if ([kind isEqualToString:@"wiggle"]) {
+        [UIView animateKeyframesWithDuration:0.30 delay:0 options:0 animations:^{
+            [UIView addKeyframeWithRelativeStartTime:0.00 relativeDuration:0.30 animations:^{
+                face.transform = CGAffineTransformMakeRotation(0.14);
+            }];
+            [UIView addKeyframeWithRelativeStartTime:0.35 relativeDuration:0.30 animations:^{
+                face.transform = CGAffineTransformMakeRotation(-0.14);
+            }];
+            [UIView addKeyframeWithRelativeStartTime:0.70 relativeDuration:0.30 animations:^{
+                face.transform = CGAffineTransformIdentity;
+            }];
+        } completion:nil];
+    } else if ([kind isEqualToString:@"pulse"]) {
+        [UIView animateWithDuration:0.14 animations:^{
+            face.transform = CGAffineTransformMakeScale(1.22, 1.22);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.18 animations:^{
+                face.transform = CGAffineTransformIdentity;
+            }];
+        }];
+    } else if ([kind isEqualToString:@"celebrate"]) {
+        face.layer.shadowColor = JBAccentColor().CGColor;
+        face.layer.shadowRadius = 8;
+        face.layer.shadowOpacity = 0.9;
+        face.layer.shadowOffset = CGSizeZero;
+        [UIView animateWithDuration:0.18 animations:^{
+            face.transform = CGAffineTransformMakeScale(1.35, 1.35);
+        } completion:^(BOOL f) {
+            [UIView animateWithDuration:0.28 animations:^{
+                face.transform = CGAffineTransformIdentity;
+                face.layer.shadowOpacity = 0.0;
+            }];
+        }];
+    }
+}
+
+/// 宠物头顶飘一行小字（连击、升级、手速提示），1 秒后淡出移除。
+- (void)floatPetText:(NSString *)text color:(UIColor *)color {
+    if (!self.petFace || !text.length) return;
+    UIView *host = self.petFace.superview ?: self.toolbar;
+    if (!host) return;
+    UILabel *lab = [[UILabel alloc] init];
+    lab.text = text;
+    lab.font = [UIFont boldSystemFontOfSize:11];
+    lab.textColor = color ?: JBAccentColor();
+    lab.textAlignment = NSTextAlignmentCenter;
+    [lab sizeToFit];
+    CGRect f = lab.frame;
+    CGPoint origin = [self.petFace convertPoint:CGPointMake(self.petFace.bounds.size.width / 2.0, 0) toView:host];
+    f.origin = CGPointMake(origin.x - f.size.width / 2.0, origin.y - f.size.height - 2);
+    lab.frame = f;
+    lab.alpha = 0;
+    [host addSubview:lab];
+    [UIView animateWithDuration:0.18 animations:^{
+        lab.alpha = 1;
+        lab.transform = CGAffineTransformMakeTranslation(0, -6);
+    } completion:^(BOOL done) {
+        [UIView animateWithDuration:0.55 delay:0.35 options:0 animations:^{
+            lab.alpha = 0;
+            lab.transform = CGAffineTransformMakeTranslation(0, -18);
+        } completion:^(BOOL done2) {
+            [lab removeFromSuperview];
         }];
     }];
+}
+
+- (void)celebratePet {
+    [self playPetAnim:@"celebrate"];
+    if (!self.petFace) return;
+    self.petFace.highlighted = YES;
+    self.petFace.image = JBPetImage(JBPetKind(), YES);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        self.petFace.highlighted = NO;
+        self.petFace.image = JBPetImage(JBPetKind(), NO);
+        [self refreshPetLabel];
+    });
+}
+
+/// 45 秒没敲字就让宠物打瞌睡（半透明 + Zzz），一敲字立刻醒。
+- (void)updatePetMood {
+    if (!self.petFace) return;
+    if (!JBBoolPref(@"featPetAnim", YES)) {
+        self.petFace.alpha = 1.0;
+        [self.petZzz removeFromSuperview];
+        self.petSleeping = NO;
+        return;
+    }
+    NSTimeInterval idle = [NSDate date].timeIntervalSince1970 - self.lastTypeAt;
+    if (idle > 45.0 && !self.petSleeping) {
+        self.petSleeping = YES;
+        [UIView animateWithDuration:0.3 animations:^{ self.petFace.alpha = 0.45; }];
+        UILabel *zzz = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 26, 14)];
+        zzz.text = @"Zzz";
+        zzz.font = [UIFont boldSystemFontOfSize:10];
+        zzz.textColor = JBPrimaryColor();
+        CGPoint p = [self.petFace convertPoint:CGPointMake(self.petFace.bounds.size.width - 6, 2)
+                                        toView:self.petFace.superview ?: self.toolbar];
+        zzz.frame = CGRectMake(p.x, p.y, 26, 14);
+        [(self.petFace.superview ?: self.toolbar) addSubview:zzz];
+        self.petZzz = zzz;
+    } else if (idle <= 6.0 && self.petSleeping) {
+        self.petSleeping = NO;
+        [self.petZzz removeFromSuperview];
+        [UIView animateWithDuration:0.2 animations:^{ self.petFace.alpha = 1.0; }];
+        [self playPetAnim:@"pulse"];
+    }
 }
 
 - (void)petTapped {

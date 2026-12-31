@@ -435,6 +435,8 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         footer:@"打字就长经验，连击会蹦一下。今日字数按天记，换 App、重装、换宠物都不会清零。"
                @"圆角 / 透明度 / 字体 / 间距等外观参数在键盘上点「美化」面板调，边调边看。"]];
     [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
+    [specs addObject:[self switchSpec:@"宠物动作（跳/点头/歪头/眨眼）" key:@"featPetAnim" def:YES]];
+    [specs addObject:[self switchSpec:@"宠物技能（连击、升级特效）" key:@"featPetSkill" def:YES]];
     PSSpecifier *pet = [PSSpecifier preferenceSpecifierNamed:
             [NSString stringWithFormat:@"小宠物形象（%@）", JBPetName(JBPetKind())]
         target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];

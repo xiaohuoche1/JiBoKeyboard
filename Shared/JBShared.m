@@ -939,13 +939,19 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.34"; }
+NSString *JBVersionString(void) { return @"0.3.35"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.35", @"items": @[
+                @"小宠物动作变多：打字时随机跳一下 / 点头 / 歪头 / 眨眼 / 抖一抖 / 鼓一下，不再只有一种弹跳",
+                @"宠物技能：连击到 20/50/100/200/400 会放大发光并飘「连击 ×N」，升级会飘「升级到 Lv.N」并撒亮",
+                @"发呆技能：45 秒不敲字宠物会半透明打瞌睡（头顶 Zzz），一敲字立刻醒",
+                @"设置 → 小宠物 新增「宠物动作」「宠物技能」两个开关，可单独关",
+          ]},
           @{@"ver": @"0.3.34", @"items": @[
                 @"设置页整体重排为 7 组：季伯键盘 → 工具条 → 小宠物 → 通知历史 → 数据与清理 → 更新内容 → 关于",
                 @"所有数值项都带标题和当前值（如「保留天数（7 天）」），点进去是带大号数值的滑块页，拖动即时生效",
