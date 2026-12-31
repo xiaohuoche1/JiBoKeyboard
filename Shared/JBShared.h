@@ -96,6 +96,16 @@ BOOL JBWriteGlobalPrefsDomain(NSDictionary * _Nullable dict);
 /// 当前配置版本号（全局层优先）
 double JBGlobalPrefsVersion(void);
 
+// ---------- 版本与更新内容 ----------
+/// 当前插件版本（与 control / Info.plist 同步，出包时一起改）
+NSString *JBVersionString(void);
+/// 某个版本的更新条目（新→旧查找，找不到返回空数组）
+NSArray<NSString *> * _Nonnull JBChangelogForVersion(NSString * _Nullable ver);
+/// 全部版本更新记录（新→旧），每项 @{@"ver": 版本, @"items": @[条目...]}
+NSArray<NSDictionary *> * _Nonnull JBChangelogAll(void);
+/// 某版本更新内容拼成多行文本（每行「• ...」）
+NSString * _Nonnull JBChangelogText(NSString * _Nullable ver);
+
 /// 品牌色：蓝紫渐变主色 + 橙色点缀
 UIColor *JBPrimaryColor(void);   // 蓝紫
 UIColor *JBAccentColor(void);    // 橙

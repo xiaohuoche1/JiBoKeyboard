@@ -277,6 +277,28 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     return g;
 }
 
+- (void)maybeShowUpdateNotice {
+    if (!self.view.window) return;
+    if (self.presentedViewController) return;
+    NSDictionary *p = JBPrefs();
+    if (![p isKindOfClass:[NSDictionary class]]) p = @{};
+    id flag = p[@"updNotice"];
+    if (flag && ![flag boolValue]) return;                 // 用户关了就不再弹
+    NSString *ver = JBVersionString();
+    NSString *seen = JBStringPref(@"updSeen");
+    if ([seen isKindOfClass:[NSString class]] && [seen isEqualToString:ver]) return;
+    NSString *text = JBChangelogText(ver);
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"季伯键盘已更新到 %@", ver]
+                         message:text
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        JBSetPrefValue(@"updSeen", ver);
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (NSString *)statsHeaderText {
     id shared = JBSharedGet(@"stats");   // 键盘在别的沙盒里写，只能走共享域
     NSDictionary *s = [shared isKindOfClass:[NSDictionary class]] ? shared : JBReadJSON(@"stats.json");
@@ -296,6 +318,12 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     // 顺序按键盘上工具条的胶囊排：关掉哪一项，那个按钮就不出现
     [specs addObject:[self group:@"季伯键盘" footer:[self statsHeaderText]]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
+
+    // 更新内容：新版第一次进设置页弹一次，这里也留一份可回看
+    [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（%@）", JBVersionString()]
+        footer:[NSString stringWithFormat:@"%@\n每次更新后第一次打开本页会弹一次说明，下面可以关掉。",
+                JBChangelogText(JBVersionString())]]];
+    [specs addObject:[self switchSpec:@"更新后弹说明" key:@"updNotice" def:YES]];
 
     [specs addObject:[self group:@"工具条按钮"
         footer:@"这里的顺序 = 键盘上胶囊的顺序，在「按钮顺序」里拖动就会一起变。关掉某一项，键盘上对应的胶囊就不出现。"]];
@@ -371,6 +399,12 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    // 更新说明：等页面出来再弹，避免和 reloadSpecifiers 抢主线程
+    __weak typeof(self) weakNotice = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @try { [weakNotice maybeShowUpdateNotice]; } @catch (id e) { }
+    });
     // 回到设置页：先用本地最新副本立即出界面（不留白），再请小助手补推一次
     JBReloadPrefsCache();
     _specifiers = nil;

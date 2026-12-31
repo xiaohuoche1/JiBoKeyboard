@@ -860,3 +860,57 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
     }
     return g;
 }
+
+#pragma mark - 版本与更新内容
+
+NSString *JBVersionString(void) { return @"0.3.28"; }
+
+NSArray<NSDictionary *> *JBChangelogAll(void) {
+    static NSArray<NSDictionary *> *all = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        all = @[
+          @{@"ver": @"0.3.28", @"items": @[
+                @"安装或更新后第一次进桌面会弹一次「更新内容」，列出本版改动（点「知道了」不再重复，设置页可关）",
+                @"设置页新增「更新内容」板块，随时能回看本版改了什么",
+          ]},
+          @{@"ver": @"0.3.27", @"items": @[
+                @"新增「剪贴板历史」：复制的文字自动记最近 20 条，点一下上屏、长按删单条、设置页可清空",
+                @"剪贴板由小助手在后台读取，不会弹「允许粘贴」提示；只记文字，2000 字以上的长文本忽略",
+          ]},
+          @{@"ver": @"0.3.26", @"items": @[
+                @"修今日/累计打字统计被清零：重装插件、切换宠物都不再丢数（各进程只增不减合并）",
+                @"修安装卡在 95%：安装脚本按 App 个数缓存名单，不再每次全量扫 200 多个 App",
+          ]},
+          @{@"ver": @"0.3.25", @"items": @[
+                @"通知历史里的 App 名不再显示成拼音/英文，改由小助手取系统显示名（老记录自动补名）",
+                @"大字表情背景从 3 种扩到 8 种",
+                @"涂鸦画板改成撑满面板高度，画起来更大",
+          ]},
+          @{@"ver": @"0.3.24", @"items": @[
+                @"通知卡片不再显示 com.xxx 一长串，改为 App 图标 + App 名字",
+          ]},
+          @{@"ver": @"0.3.23", @"items": @[
+                @"删掉设置页里从来没生效过的「背景图路径」",
+                @"修 dylib 被安装脚本删成死链、导致所有 App 工具条消失的问题",
+          ]},
+        ];
+    });
+    return all;
+}
+
+NSArray<NSString *> *JBChangelogForVersion(NSString *ver) {
+    if (![ver isKindOfClass:[NSString class]] || !ver.length) return @[];
+    for (NSDictionary *e in JBChangelogAll()) {
+        if ([e[@"ver"] isEqualToString:ver]) return e[@"items"] ?: @[];
+    }
+    return @[];
+}
+
+NSString *JBChangelogText(NSString *ver) {
+    NSArray<NSString *> *items = JBChangelogForVersion(ver);
+    if (!items.count) return @"（这一版没有单独写更新说明）";
+    NSMutableString *s = [NSMutableString string];
+    for (NSString *it in items) [s appendFormat:@"• %@\n", it];
+    return s;
+}
