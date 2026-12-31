@@ -1,0 +1,14 @@
+#!/bin/sh
+# 季伯键盘 preinst（0.3.22）
+# 拆包前先清掉历史版本留下的自指软链：
+# 0.3.15~0.3.21 的 postinst 会把真 dylib 删掉、留下一条约 47/53 字节的
+# 相对软链（指向 /usr/lib/usr/lib/...，永不解析），dpkg 覆盖写入会被它干扰。
+# 拆掉之后由本 deb 的 payload 重新落一份真文件。
+T=/usr/lib/TweakInject
+D=/Library/MobileSubstrate/DynamicLibraries
+for n in JiBoKeyboard JiBoKeyboardHelper; do
+    for p in "$T/$n.dylib" "$D/$n.dylib"; do
+        if [ -L "$p" ]; then rm -f "$p" 2>/dev/null; fi
+    done
+done
+exit 0

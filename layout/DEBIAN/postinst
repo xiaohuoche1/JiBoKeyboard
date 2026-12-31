@@ -1,5 +1,5 @@
 #!/bin/sh
-# 季伯键盘安装脚本（0.3.17）
+# 季伯键盘安装脚本（0.3.22）
 # 1) 建共享目录并修权限
 # 2) dylib 归位到 /usr/lib/TweakInject（roothide 的 ElleKit 只扫这里）
 # 3) 扫描本机所有 App，把完整 bundle id 名单重写进 Filter/Bundles
@@ -16,6 +16,7 @@ for C in chmod /bin/chmod /usr/bin/chmod /var/jb/usr/bin/chmod /var/jb/bin/chmod
 done
 
 TIDIR=/usr/lib/TweakInject
+DLDIR=/Library/MobileSubstrate/DynamicLibraries
 if [ ! -d "$TIDIR" ]; then
     for C in mkdir /bin/mkdir /usr/bin/mkdir /var/jb/usr/bin/mkdir; do
         if "$C" -p "$TIDIR" 2>/dev/null; then break; fi
@@ -25,20 +26,49 @@ fi
 LOG="$LOGDIR/install.log"
 
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.17"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.22"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
     echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
+    # ★ 0.3.22：dylib 由 dpkg 直接落在 /usr/lib/TweakInject（见 Makefile INSTALL_PATH），
+    #   这里只做「体检 + 抢救」，绝不再 cp 到自己、也绝不再建软链。
+    #   真机实况：/Library/MobileSubstrate/DynamicLibraries 本身就是
+    #   /usr/lib/TweakInject 的软链，两路径同一目录；老脚本 cp 后 rm 源，
+    #   把唯一的真 dylib 删成了 47/53 字节自指死链 → 任何 App 都不加载。
+    REAL_TI=$(readlink -f "$TIDIR" 2>/dev/null); [ -z "$REAL_TI" ] && REAL_TI="$TIDIR"
+    REAL_DL=$(readlink -f "$DLDIR" 2>/dev/null); [ -z "$REAL_DL" ] && REAL_DL="$DLDIR"
+    echo "  dirs: TI=$REAL_TI DL=$REAL_DL $( [ "$REAL_TI" = "$REAL_DL" ] && echo '同目录' )"
+
     for n in JiBoKeyboard JiBoKeyboardHelper; do
-        SRC="/Library/MobileSubstrate/DynamicLibraries/$n.dylib"
-        if [ -f "$SRC" ] && [ -d "$TIDIR" ]; then
-            cp -f "$SRC" "$TIDIR/$n.dylib" && chmod 0755 "$TIDIR/$n.dylib"
-            [ -f "/Library/MobileSubstrate/DynamicLibraries/$n.plist" ] && \
-                cp -f "/Library/MobileSubstrate/DynamicLibraries/$n.plist" "$TIDIR/$n.plist"
-            rm -f "$SRC"
-            ln -s "../../../usr/lib/TweakInject/$n.dylib" "$SRC"
-            echo "  moved: $n -> $TIDIR/$(ls -l "$TIDIR/$n.dylib" 2>&1 | awk '{print $5" bytes"}')"
+        DST="$TIDIR/$n.dylib"
+        # 历史死链直接拆掉（真文件由 dpkg 这一轮写入）
+        if [ -L "$DST" ]; then rm -f "$DST"; echo "  unlink: $DST 历史死链已拆"; fi
+
+        SZ=$(wc -c < "$DST" 2>/dev/null | tr -d ' '); [ -z "$SZ" ] && SZ=0
+        # 体检不过（缺失/过小）时，从另一个目录的副本抢救一份
+        if [ "$SZ" -lt 8000 ]; then
+            for CAND in "$DLDIR/$n.dylib" "$TIDIR/.$n.recover"; do
+                [ -L "$CAND" ] && continue
+                if [ -f "$CAND" ] && [ "$CAND" != "$DST" ]; then
+                    CSZ=$(wc -c < "$CAND" 2>/dev/null | tr -d ' ')
+                    if [ "$CSZ" -gt 8000 ]; then
+                        cp -f "$CAND" "$DST" && chmod 0755 "$DST"
+                        echo "  rescue: $n <- $CAND (${CSZ}B)"
+                        break
+                    fi
+                fi
+            done
+        fi
+
+        SZ=$(wc -c < "$DST" 2>/dev/null | tr -d ' '); [ -z "$SZ" ] && SZ=0
+        if [ "$SZ" -gt 8000 ]; then
+            echo "  ok: $n = ${SZ}B"
         else
-            echo "  skip: $n (src=$([ -f "$SRC" ] && echo y || echo n) tidir=$([ -d "$TIDIR" ] && echo y || echo n))"
+            echo "  ✗ $n 仍不可用（${SZ}B），请重新安装本 deb"
+        fi
+
+        # 名单/Filter 在另一目录也存在时保持同步（同目录就跳过，避免自我覆盖）
+        if [ "$REAL_DL" != "$REAL_TI" ] && [ -f "$DLDIR/$n.plist" ]; then
+            cp -f "$DLDIR/$n.plist" "$TIDIR/$n.plist" 2>/dev/null
         fi
     done
 } >> "$LOG" 2>/dev/null
@@ -171,6 +201,8 @@ except Exception:
         mv -f "$PLIST.new" "$PLIST"
         chmod 0644 "$PLIST" 2>/dev/null
         echo "[$(date '+%m-%d %H:%M:%S')] 注入名单重建成功：$CNT 个 bundle -> $PLIST" >> "$LOG"
+        # ★ 0.3.22：两个加载器目录都放同一份名单，谁先扫到都是用 214 条这版
+        [ -f "$DLDIR/JiBoKeyboard.plist" ] && cp -f "$PLIST" "$DLDIR/JiBoKeyboard.plist" 2>/dev/null
         # 验证微信/豆包在不在
         for k in com.tencent.xin com.bot.doubao; do
             if grep -q "$k" "$TMPL.uniq"; then
@@ -226,5 +258,5 @@ find /var/mobile/Containers/Data/Application/*/Documents/JiBoKeyboard -name "pre
     fi
 done
 
-echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.17 完成" >> "$LOG"
+echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.22 完成" >> "$LOG"
 exit 0
