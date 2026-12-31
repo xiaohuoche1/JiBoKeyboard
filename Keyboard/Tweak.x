@@ -312,6 +312,27 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     UIView *host = [self hostView];
     return host.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
+
+/// 键盘自己的深浅：优先看当前输入框的 keyboardAppearance（微信/豆包这类会把键盘设成浅或深），
+/// 没设或不支持时退回系统外观。工具条要跟键盘一个色，不能只看系统深浅。
+- (BOOL)keyboardIsDark {
+    UIResponder *r = self.currentResponder;
+    if ([r conformsToProtocol:@protocol(UITextInputTraits)]) {
+        @try {
+            UIKeyboardAppearance a = [(id<UITextInputTraits>)r keyboardAppearance];
+            if (a == UIKeyboardAppearanceDark) return YES;
+            if (a == UIKeyboardAppearanceLight || a == UIKeyboardAppearanceDefault) return NO;
+        } @catch (id e) {}
+    }
+    return [self isDark];
+}
+
+/// 实体键盘底色：浅色 ≈ #D1D4DA（系统键盘灰），深色 ≈ #2C2C2E。
+- (UIColor *)keyboardBGColor {
+    return [self keyboardIsDark]
+        ? [UIColor colorWithRed:0.173 green:0.173 blue:0.180 alpha:1.0]
+        : [UIColor colorWithRed:0.816 green:0.827 blue:0.855 alpha:1.0];
+}
 - (void)attachToHostWithKeyboardFrame:(CGRect)kbFrame {
     @try {
         if (!JBBoolPref(@"enabled", YES)) { [self detach]; return; }
@@ -601,10 +622,10 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 #pragma mark - 工具条
 
 - (void)buildToolbar {
-    BOOL dark = [self isDark];
+    BOOL dark = [self keyboardIsDark];
     UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 375, [self toolbarHeight])];
-    bar.backgroundColor = dark ? [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.96]
-                               : [UIColor colorWithWhite:1 alpha:0.88];
+    // 跟随键盘底色（不是纯白/纯黑），看起来像键盘自带的一条工具栏
+    bar.backgroundColor = [self keyboardBGColor];
     // 顶部不再加渐变细线（真机上就是一条紫色亮边，用户要求去掉）
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:bar.bounds];
@@ -786,7 +807,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     }
     [m appendFormat:@"|pet=%d:%@|gap=%.1f|pad=%.1f|dark=%d|two=%d",
         (int)JBBoolPref(@"featPet", YES), JBPetKind(),
-        JBDoublePref(@"skinChipGap", 7.0), JBDoublePref(@"skinChipPad", 30.0), (int)[self isDark],
+        JBDoublePref(@"skinChipGap", 7.0), JBDoublePref(@"skinChipPad", 30.0), (int)[self keyboardIsDark],
         (int)JBBoolPref(@"skinTwoRow", NO)];
     return m;
 }
@@ -829,7 +850,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 - (void)refreshChipStyles {
-    BOOL dark = [self isDark];
+    BOOL dark = [self keyboardIsDark];
     for (NSString *tid in self.chips) {
         UIButton *chip = self.chips[tid];
         BOOL on = [self.openTab isEqualToString:tid];

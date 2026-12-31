@@ -939,13 +939,18 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.32"; }
+NSString *JBVersionString(void) { return @"0.3.33"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.33", @"items": @[
+                @"设置页删掉五个没标题也不生效的滑块（面板圆角/透明度/字体/间距/宽度）——这些统一在键盘「美化」面板里调，边调边看",
+                @"外观与美化只剩「深色自动换深空灰」和「工具条双排」两个开关",
+                @"工具条底色改成跟输入法一致：按当前输入框的键盘外观取系统键盘灰(#D1D4DA)/深灰(#2C2C2E)，不再是纯白一条",
+          ]},
           @{@"ver": @"0.3.32", @"items": @[
                 @"修「双排第二排看不见」：工具条容器高度按单/双排重新校准，切换后立刻重排，不再把第二排裁掉",
           ]},
