@@ -964,7 +964,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         if (!self.panel) {
             self.panel = [[UIView alloc] init];
             self.panelTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, 200, 20)];
-            self.panelTitle.font = [UIFont boldSystemFontOfSize:14];
+            self.panelTitle.font = [UIFont boldSystemFontOfSize:16];
             self.panelSub = [[UILabel alloc] initWithFrame:CGRectMake(14, 25, 300, 16)];
             self.panelSub.font = [UIFont systemFontOfSize:11];
             self.panelSub.textColor = [UIColor grayColor];
@@ -976,14 +976,26 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             close.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
             [close addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
             close.tag = 777;
+            // 头部与内容之间一条发丝线，层次清楚（面板不透明后需要这条线做分区）
+            UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(0, 43, 375, 0.5)];
+            sep.tag = 778;
+            sep.backgroundColor = (dark ? [UIColor colorWithWhite:1 alpha:0.08]
+                                        : [UIColor colorWithWhite:0 alpha:0.07]);
+            sep.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            [self.panel addSubview:sep];
             self.panelContent = [[UIView alloc] init];
             [self.panel addSubview:self.panelTitle];
             [self.panel addSubview:self.panelSub];
             [self.panel addSubview:close];
             [self.panel addSubview:self.panelContent];
         }
-        self.panel.backgroundColor = dark ? [UIColor colorWithRed:0.16 green:0.16 blue:0.20 alpha:0.98]
-                                          : [UIColor colorWithWhite:0.985 alpha:0.98];
+        // ★ 0.3.36：面板必须完全不透明。
+        //   以前 0.98 的透明底会透出底下 App 的输入框文字，看着像面板上叠了一层重影。
+        self.panel.backgroundColor = dark ? [UIColor colorWithRed:0.110 green:0.110 blue:0.125 alpha:1.0]
+                                          : [UIColor colorWithRed:0.953 green:0.953 blue:0.973 alpha:1.0];
+        self.panel.layer.borderWidth = 0.5;
+        self.panel.layer.borderColor = (dark ? [UIColor colorWithWhite:1 alpha:0.06]
+                                             : [UIColor colorWithWhite:0 alpha:0.06]).CGColor;
         self.panelTitle.textColor = dark ? [UIColor whiteColor] : [UIColor blackColor];
         // 面板内容按展开后的尺寸建：先定 panelContent 尺寸再填内容
         CGFloat hostW = UIScreen.mainScreen.bounds.size.width;
@@ -1109,6 +1121,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.panel.layer.cornerRadius = 16.0;
         self.panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         self.panelContent.frame = CGRectMake(0, 44, wd, h - 44);
+        UIView *sepLine = [self.panel viewWithTag:778];
+        sepLine.frame = CGRectMake(0, 43, wd, 0.5);
         UIButton *close = [self.panel viewWithTag:777];
         close.frame = CGRectMake(wd - 60, 4, 56, 36);
     } @catch (id e) {}

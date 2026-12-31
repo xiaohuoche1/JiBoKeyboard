@@ -939,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.35"; }
+NSString *JBVersionString(void) { return @"0.3.36"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.36", @"items": @[
+                @"展开面板重做视觉：底色改成完全不透明（原来 0.98 会透出底下 App 的文字，像重影），深色/浅色各一套实色",
+                @"卡片改为实色白/深灰 + 淡描边，副标题统一次要字色；标题加大到 16，头部加一条发丝分隔线",
+          ]},
           @{@"ver": @"0.3.35", @"items": @[
                 @"小宠物动作变多：打字时随机跳一下 / 点头 / 歪头 / 眨眼 / 抖一抖 / 鼓一下，不再只有一种弹跳",
                 @"宠物技能：连击到 20/50/100/200/400 会放大发光并飘「连击 ×N」，升级会飘「升级到 Lv.N」并撒亮",

@@ -17,8 +17,13 @@ static BOOL JBDark(UIView *v) {
     return v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
 static UIColor *JBCardBG(UIView *v) {
-    return JBDark(v) ? [UIColor colorWithWhite:1 alpha:0.08]
-                     : [UIColor colorWithWhite:0.96 alpha:1];
+    // ★ 0.3.36：卡片一律实色，不再用半透明白叠在面板上（会和底下的 App 内容混色）
+    return JBDark(v) ? [UIColor colorWithRed:0.173 green:0.173 blue:0.180 alpha:1.0]
+                     : [UIColor whiteColor];
+}
+static UIColor *JBCardBorder(UIView *v) {
+    return JBDark(v) ? [UIColor colorWithWhite:1 alpha:0.10]
+                     : [UIColor colorWithWhite:0 alpha:0.08];
 }
 static UIColor *JBTextColor(UIView *v) {
     return JBDark(v) ? [UIColor whiteColor] : [UIColor blackColor];
@@ -178,7 +183,7 @@ static void JBWritePref(NSString *key, id value) {
     b.backgroundColor = JBCardBG(self.panelContent);
     b.layer.cornerRadius = 12;
     b.layer.borderWidth = 1;
-    b.layer.borderColor = [UIColor colorWithWhite:JBDark(self.panelContent) ? 0.35 : 0.88 alpha:1].CGColor;
+    b.layer.borderColor = JBCardBorder(self.panelContent).CGColor;
     b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     b.contentEdgeInsets = UIEdgeInsetsMake(6, 12, 6, 10);
     b.titleLabel.numberOfLines = 2;
@@ -188,8 +193,10 @@ static void JBWritePref(NSString *key, id value) {
                           NSForegroundColorAttributeName: JBTextColor(self.panelContent)}
                   range:NSMakeRange(0, title.length)];
     if (sub.length) {
+        UIColor *subColor = JBDark(self.panelContent)
+            ? [UIColor colorWithWhite:0.68 alpha:1.0] : [UIColor colorWithWhite:0.42 alpha:1.0];
         [attr addAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:11.5],
-                              NSForegroundColorAttributeName: [UIColor grayColor]}
+                              NSForegroundColorAttributeName: subColor}
                       range:NSMakeRange(title.length + 1, sub.length)];
     }
     [b setAttributedTitle:attr forState:UIControlStateNormal];
