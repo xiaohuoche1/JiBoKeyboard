@@ -251,9 +251,47 @@ static NSString *JBForegroundBundleId(void) {
     return nil;
 }
 
+#pragma mark - 剪贴板历史（0.3.27）
+
+// 由 SpringBoard 小助手来读剪贴板：沙盒 App 自己去读会弹「允许粘贴」系统提示，
+// SpringBoard 有系统权限，读起来没有提示，也不影响用户。
+// 只比 changeCount，内容没变就不取，几乎零开销。
+static NSInteger gLastClipChange = -1;
+
+static void JBClipboardTick(void) {
+    @try {
+        if (!JBBoolPref(@"featClip", YES)) return;
+        UIPasteboard *pb = [UIPasteboard generalPasteboard];
+        if (!pb) return;
+        NSInteger cc = (NSInteger)pb.changeCount;
+        if (cc == gLastClipChange) return;
+        BOOL first = (gLastClipChange < 0);
+        gLastClipChange = cc;
+        if (first || cc == 0) return;          // 启动第一次只记基线，不回填旧内容
+        NSString *s = pb.string;
+        if (!s.length || s.length > 2000) return;
+
+        id old = JBSharedGet(@"clipboard");
+        NSMutableArray *list = [old isKindOfClass:[NSArray class]] ?
+            [old mutableCopy] : [NSMutableArray array];
+        if (list.count) {
+            id head = list.firstObject;
+            if ([head isKindOfClass:[NSDictionary class]] &&
+                [head[@"text"] isEqualToString:s]) return;   // 与最近一条相同就不再记
+        }
+        [list insertObject:@{@"text": s,
+                             @"time": @([NSDate date].timeIntervalSince1970)} atIndex:0];
+        while ((NSInteger)list.count > 20) [list removeLastObject];
+        JBSharedSet(@"clipboard", list);      // 键盘/设置页真正读的是这个
+        JBWriteJSON(@"clipboard.json", list); // 兜底
+        JBLog(@"剪贴板记录 %lu 字，共 %lu 条", (unsigned long)s.length, (unsigned long)list.count);
+    } @catch (id e) {}
+}
+
 static void JBForegroundTick(void) {
     @try {
         if (!JBBoolPref(@"enabled", YES)) return;
+        JBClipboardTick();
         NSString *bid = JBForegroundBundleId();
         if (!bid.length) {
             if (!gLoggedForegroundFail) {

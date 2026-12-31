@@ -239,6 +239,7 @@ static void JBWritePref(NSString *key, id value) {
     self.panelTitle.text = meta[tab][0] ?: tab;
     self.panelSub.text = meta[tab][1] ?: @"";
     if ([tab isEqualToString:@"quick"]) [self buildQuick:content];
+    else if ([tab isEqualToString:@"clip"]) [self buildClip:content];
     else if ([tab isEqualToString:@"code"]) [self buildCode:content];
     else if ([tab isEqualToString:@"notif"]) [self buildNotif:content];
     else if ([tab isEqualToString:@"ocr"]) [self buildOCR:content];
@@ -279,6 +280,90 @@ static void JBWritePref(NSString *key, id value) {
     NSString *code = objc_getAssociatedObject(sender, kJBDataKey);
     NSString *value = [self shortcutMap][code];
     if (value) [self insertText:[self expandShortcutValue:value]];
+}
+
+#pragma mark - 剪贴板历史
+
+- (NSArray *)clipboardList {
+    id raw = JBSharedGet(@"clipboard");
+    if (![raw isKindOfClass:[NSArray class]]) raw = JBReadJSON(@"clipboard.json");
+    return [raw isKindOfClass:[NSArray class]] ? raw : @[];
+}
+
+- (void)buildClip:(UIView *)content {
+    // 剪贴板由小助手（SpringBoard）记录，宿主 App 读不到全局目录 → 要一份最新的
+    __weak typeof(self) weakSelf = self;
+    JBHelperRequestValue(@"clipboard", ^(id value) {
+        if (![value isKindOfClass:[NSArray class]]) return;
+        id old = JBSharedGet(@"clipboard");
+        if ([old isKindOfClass:[NSArray class]] && [old isEqual:value]) return;
+        JBMergeSharedCache(@"clipboard", value);
+        __strong typeof(weakSelf) ws = weakSelf;
+        if (!ws) return;
+        if (![ws.openTab isEqualToString:@"clip"]) return;
+        [ws rebuildPanelContent];
+    });
+
+    NSArray *list = [self clipboardList];
+    if (!list.count) {
+        [self emptyLabel:@"还没有剪贴板历史\n复制文字后会自动出现在这里（只记最近 20 条）\n开关：设置 → 季伯键盘 → 工具条按钮 → 剪贴板历史" in:content];
+        return;
+    }
+    UIScrollView *sv = [self scrollIn:content];
+    CGFloat w = content.bounds.size.width, y = 10;
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm";
+    for (NSDictionary *c in list) {
+        NSString *text = [c isKindOfClass:[NSDictionary class]] ? c[@"text"] : nil;
+        if (![text isKindOfClass:[NSString class]] || !text.length) continue;
+        NSString *flat = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        NSString *title = flat.length > 26 ? [[flat substringToIndex:26] stringByAppendingString:@"…"] : flat;
+        NSString *sub = [NSString stringWithFormat:@"%@ · %lu 字",
+            [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:[c[@"time"] doubleValue]]],
+            (unsigned long)text.length];
+        UIButton *card = [self cardButton:title sub:sub frame:CGRectMake(12, y, w - 24, 52)
+                                   action:@selector(clipTapped:) data:c];
+        [card addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(clipLongPressed:)]];
+        [sv addSubview:card];
+        y += 62;
+    }
+    [sv addSubview:[self cardButton:@"清空剪贴板历史" sub:nil
+                              frame:CGRectMake(12, y, w - 24, 44)
+                             action:@selector(clipClear:) data:nil]];
+    sv.contentSize = CGSizeMake(w, y + 54);
+}
+
+- (void)clipTapped:(UIButton *)sender {
+    NSDictionary *c = objc_getAssociatedObject(sender, kJBDataKey);
+    NSString *text = [c isKindOfClass:[NSDictionary class]] ? c[@"text"] : nil;
+    if (![text isKindOfClass:[NSString class]] || !text.length) return;
+    [self insertText:text];
+    [self closePanel];
+}
+
+- (void)clipLongPressed:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    NSDictionary *target = objc_getAssociatedObject(gr.view, kJBDataKey);
+    if (![target isKindOfClass:[NSDictionary class]]) return;
+    NSArray *list = [self clipboardList];
+    NSMutableArray *kept = [NSMutableArray array];
+    BOOL removed = NO;
+    for (NSDictionary *c in list) {
+        if ([c isKindOfClass:[NSDictionary class]] &&
+            [c[@"time"] doubleValue] == [target[@"time"] doubleValue]) { removed = YES; continue; }
+        [kept addObject:c];
+    }
+    if (!removed) return;
+    JBSharedSet(@"clipboard", kept);
+    [self showToast:@"已删除这条记录"];
+    [self rebuildPanelContent];
+}
+
+- (void)clipClear:(UIButton *)sender {
+    JBSharedSet(@"clipboard", @[]);
+    [self showToast:@"剪贴板历史已清空"];
+    [self rebuildPanelContent];
 }
 
 #pragma mark - 验证码 / 取件码

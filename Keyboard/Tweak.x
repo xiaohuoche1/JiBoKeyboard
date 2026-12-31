@@ -15,6 +15,7 @@ static const CGFloat kPanelH = 300.0;
 static NSArray<NSDictionary *> *JBTabs(void) {
     return @[
         @{@"id": @"quick",   @"name": @"快捷",   @"feat": @"featShortcut"},
+        @{@"id": @"clip",    @"name": @"剪贴板", @"feat": @"featClip"},
         @{@"id": @"code",    @"name": @"验证码", @"feat": @"featCode"},
         @{@"id": @"notif",   @"name": @"通知",   @"feat": @"featNotif"},
         @{@"id": @"ocr",     @"name": @"取字",   @"feat": @"featOCR"},

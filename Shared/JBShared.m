@@ -496,7 +496,7 @@ NSArray<NSString *> *JBSharedKeys(void) {
     //   各自为政，一个 App 里点开通知面板后，另一个 App 还是一直亮红点。
     // ★ 0.3.25：加入 appnames（bundle id → App 显示名，由小助手在 SpringBoard
     //   里查 SBApplication 得到，中文名最权威；宿主 App 沙盒里查不准，会退回拼音/英文）。
-    return @[@"codes", @"drafts", @"stats", @"notifications", @"foreground", @"notifSeen", @"appnames"];
+    return @[@"codes", @"drafts", @"stats", @"notifications", @"foreground", @"notifSeen", @"appnames", @"clipboard"];
 }
 
 static NSString *JBJSONNameForKey(NSString *key) {

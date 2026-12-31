@@ -63,6 +63,7 @@ static void JBWritePref(NSString *key, id value) {
 static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
     // id / 设置页标题 / 功能开关 key
     return @[@[@"quick",   @"快捷输入码",                 @"featShortcut"],
+             @[@"clip",    @"剪贴板历史",                 @"featClip"],
              @[@"code",    @"验证码 / 取件码",            @"featCode"],
              @[@"notif",   @"通知历史",                   @"featNotif"],
              @[@"ocr",     @"取字（图片转文字）",          @"featOCR"],
@@ -353,6 +354,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:[self switchSpec:@"调试日志" key:@"debugLog" def:NO]];
     [specs addObject:[self buttonSpec:@"清空草稿" action:@selector(clearDrafts)]];
     [specs addObject:[self buttonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
+    [specs addObject:[self buttonSpec:@"清空剪贴板历史" action:@selector(clearClipboard)]];
 
     [specs addObject:[self group:@"关于与支持"
         footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者 / 维护者：季伯腾", JBAuthorRepo]]];
@@ -457,6 +459,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 - (void)clearDrafts { JBWriteJSON(@"drafts.json", @{}); JBSharedSet(@"drafts", @{}); }
 - (void)clearCodes { JBWriteJSON(@"codes.json", @[]); JBSharedSet(@"codes", @[]); }
+- (void)clearClipboard { JBWriteJSON(@"clipboard.json", @[]); JBSharedSet(@"clipboard", @[]); }
 - (void)clearNotifications { JBWriteJSON(@"notifications.json", @[]); JBSharedSet(@"notifications", @[]); }
 - (void)resetStats {
     // ★ 0.3.26：stats 改成「只增不减」合并后，普通写 0 会被合并逻辑顶回去，
