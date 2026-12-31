@@ -939,13 +939,16 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.31"; }
+NSString *JBVersionString(void) { return @"0.3.32"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.32", @"items": @[
+                @"修「双排第二排看不见」：工具条容器高度按单/双排重新校准，切换后立刻重排，不再把第二排裁掉",
+          ]},
           @{@"ver": @"0.3.31", @"items": @[
                 @"彻底修「打字统计归零」：小助手推送时对统计逐份合并取最大（以前会挑第一份原样写回所有容器，空副本一盖就清零）",
                 @"写入侧再加固：写共享数据前一律先与跨容器最大值合并，任何进程都写不回小值",

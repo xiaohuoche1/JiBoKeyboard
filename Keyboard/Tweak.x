@@ -663,6 +663,11 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     self.toolbar = bar;
     self.toolbarSigValue = [self toolbarSig];
     [self layoutChips];
+    // 首次构建时容器可能按默认 42pt 定过高，双排要重新问一次高度
+    if (self.accessoryContainer) {
+        [self.accessoryContainer invalidateIntrinsicContentSize];
+        [self scheduleReloadInputViews];
+    }
     [self refreshChipStyles];
     [self refreshPetLabel];
 }
@@ -721,6 +726,22 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         }
         scroll.contentSize = CGSizeMake(MAX(x, rowStartX) + 4, barH);
         (void)rowStartX;
+
+        // ★ 0.3.32：容器高度校准。
+        //   真机现象：双排已经排出来了，但承载工具条的容器还是单排 42pt，
+        //   第二排被裁在容器外看不见。系统只在 reloadInputViews 时重新问
+        //   intrinsicContentSize，所以这里发现「容器现有高度 != 需要的高度」
+        //   就主动失效并重排一次。
+        UIView *sup = self.toolbar.superview;
+        if (sup && self.accessoryContainer && sup == self.accessoryContainer) {
+            CGFloat need = [self heightForContainer:(JBAccessoryContainerView *)self.accessoryContainer];
+            if (fabs(sup.bounds.size.height - need) > 1.0) {
+                JBLog(@"容器高度不符 现有=%.0f 需要=%.0f → 重排",
+                      sup.bounds.size.height, need);
+                [sup invalidateIntrinsicContentSize];
+                [self scheduleReloadInputViews];
+            }
+        }
         scroll.showsVerticalScrollIndicator = NO;
         JBLog(@"layoutChips 单%s排 barH=%.0f chips宽=%.0f 可用宽=%.0f",
               twoRow ? "双" : "单", barH, x, avail);
