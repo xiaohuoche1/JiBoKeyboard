@@ -939,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.42"; }
+NSString *JBVersionString(void) { return @"0.3.44"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.44", @"items": @[
+                @"基于 0.3.42，只加闲鱼：闲鱼聊天输入框是自绘的、在子类里重写了 inputAccessoryView，基类 hook 被绕开。这一版只在 com.taobao.idlefish 进程里补挂自定义输入类，其它 App 行为与 0.3.42 完全一致",
+                @"0.3.43「所有 App 全类扫描」那一版已撤回，不再下发",
+          ]},
           @{@"ver": @"0.3.42", @"items": @[
                 @"补 0.3.41：注入名单路径按实际存在的那份定（无根在 /var/jb/usr/lib/TweakInject，隐根在 /usr/lib/TweakInject）。以前写死隐根路径，无根机上名单压根没被更新过 —— 这就是「还有的 App 不显示工具栏」的真因",
                 @"名单文件改成 0666 交给 mobile 可写，小助手才能在 SpringBoard 里就地补扫（原子写会被目录权限挡住）",

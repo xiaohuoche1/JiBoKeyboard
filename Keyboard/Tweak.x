@@ -1919,6 +1919,112 @@ static void JBHookWKContentView(void) {
     }
 }
 
+#pragma mark - 闲鱼专用：自定义输入类补挂（0.3.44）
+
+// 闲鱼（com.taobao.idlefish）的聊天输入框是自绘的，在自己的子类里重写了
+// inputAccessoryView，基类 hook 会被完全绕开 —— 注入了也没有工具条。
+// 0.3.43 试过「所有 App 全类扫描」，风险太大已撤回；这一版只在这一个进程里补挂，
+// 其它 App 的行为与 0.3.42 完全一致。
+
+static BOOL JBIsIdlefishProcess(void) {
+    static BOOL idle = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
+        idle = [bid isEqualToString:@"com.taobao.idlefish"];
+    });
+    return idle;
+}
+
+static UIView *JBIdlefishAccessory(id self, SEL _cmd);
+static UIViewController *JBIdlefishAccessoryVC(id self, SEL _cmd);
+
+static IMP JBIdlefishOriginalIMP(id obj, SEL sel) {
+    @try {
+        for (Class c = object_getClass(obj); c; c = class_getSuperclass(c)) {
+            Method m = class_getInstanceMethod(c, sel);
+            if (!m) break;
+            IMP imp = method_getImplementation(m);
+            if (imp && imp != (IMP)JBIdlefishAccessory && imp != (IMP)JBIdlefishAccessoryVC) return imp;
+        }
+    } @catch (id e) {}
+    return NULL;
+}
+
+static UIView *JBIdlefishAccessory(id self, SEL _cmd) {
+    IMP orig = JBIdlefishOriginalIMP(self, _cmd);
+    UIView *o = orig ? ((UIView *(*)(id, SEL))orig)(self, _cmd) : nil;
+    @try {
+        if ([self isKindOfClass:[UIResponder class]])
+            return JBAccessoryForResponder((UIResponder *)self, o);
+    } @catch (id e) {}
+    return o;
+}
+
+static UIViewController *JBIdlefishAccessoryVC(id self, SEL _cmd) {
+    IMP orig = JBIdlefishOriginalIMP(self, _cmd);
+    UIViewController *vc = orig ? ((UIViewController *(*)(id, SEL))orig)(self, _cmd) : nil;
+    @try {
+        if (vc && JBBoolPref(@"enabled", YES)) {
+            objc_setAssociatedObject(self, kJBAccessoryVCKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return nil;
+        }
+    } @catch (id e) {}
+    return vc;
+}
+
+// 只在闲鱼进程里跑；把挂上的类名写进日志，方便以后收窄到具体某一个类
+static void JBHookIdlefishInputClasses(void) {
+    if (!JBIsIdlefishProcess()) return;
+    @try {
+        int n = objc_getClassList(NULL, 0);
+        if (n <= 0) return;
+        Class *list = (Class *)malloc(sizeof(Class) * (size_t)n);
+        if (!list) return;
+        n = objc_getClassList(list, n);
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (int i = 0; i < n; i++) {
+            Class cls = list[i];
+            if (!cls) continue;
+            const char *cname = class_getName(cls);
+            if (!cname) continue;
+            if (cls == [UITextField class] || cls == [UITextView class]) continue;
+            if (strcmp(cname, "WKContentView") == 0) continue;
+            if (![cls isSubclassOfClass:[UIView class]] &&
+                ![cls isSubclassOfClass:[UIViewController class]]) continue;
+            if (!class_getInstanceMethod(cls, @selector(selectedTextRange))) continue;
+
+            unsigned int mc = 0;
+            Method *methods = class_copyMethodList(cls, &mc);
+            BOOL declaresAcc = NO, declaresVC = NO;
+            for (unsigned int k = 0; k < mc; k++) {
+                SEL sel = method_getName(methods[k]);
+                if (sel_isEqual(sel, @selector(inputAccessoryView))) declaresAcc = YES;
+                else if (sel_isEqual(sel, @selector(inputAccessoryViewController))) declaresVC = YES;
+            }
+            if (methods) free(methods);
+            if (!declaresAcc && !declaresVC) continue;
+
+            if (declaresAcc) {
+                Method m = class_getInstanceMethod(cls, @selector(inputAccessoryView));
+                if (m && method_getImplementation(m) != (IMP)JBIdlefishAccessory)
+                    method_setImplementation(m, (IMP)JBIdlefishAccessory);
+            }
+            if (declaresVC) {
+                Method m = class_getInstanceMethod(cls, @selector(inputAccessoryViewController));
+                if (m && method_getImplementation(m) != (IMP)JBIdlefishAccessoryVC)
+                    method_setImplementation(m, (IMP)JBIdlefishAccessoryVC);
+            }
+            [names addObject:[NSString stringWithUTF8String:cname]];
+        }
+        free(list);
+        if (names.count) JBLogForce(@"闲鱼输入类补挂：%@", [names componentsJoinedByString:@", "]);
+        else JBLogForce(@"闲鱼输入类补挂：没找到自定义输入类（可能走的是系统基类或网页输入）");
+    } @catch (id e) {
+        JBLogForce(@"闲鱼输入类补挂异常: %@", e);
+    }
+}
+
 static void JBPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
                                    CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     (void)center; (void)observer; (void)object; (void)userInfo;
@@ -1963,6 +2069,11 @@ static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer
                 JBPrefsPushedCallback, (__bridge CFStringRef)JBSharedPushedNotif,
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
             JBHookWKContentView();
+            // ★ 0.3.44：只给闲鱼补挂自定义输入类（两次，覆盖懒加载）
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ JBHookIdlefishInputClasses(); });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ JBHookIdlefishInputClasses(); });
             NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
             [nc addObserverForName:UIKeyboardWillShowNotification object:nil
                              queue:NSOperationQueue.mainQueue
