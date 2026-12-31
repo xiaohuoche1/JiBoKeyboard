@@ -459,8 +459,11 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 - (void)clearCodes { JBWriteJSON(@"codes.json", @[]); JBSharedSet(@"codes", @[]); }
 - (void)clearNotifications { JBWriteJSON(@"notifications.json", @[]); JBSharedSet(@"notifications", @[]); }
 - (void)resetStats {
-    JBWriteJSON(@"stats.json", @{@"date": @"", @"today": @0, @"total": @0});
-    JBSharedSet(@"stats", @{@"date": @"", @"today": @0, @"total": @0});
+    // ★ 0.3.26：stats 改成「只增不减」合并后，普通写 0 会被合并逻辑顶回去，
+    //   这里显式带 __reset 标记，共享层才会真的清零。
+    NSDictionary *zero = @{@"date": @"", @"today": @0, @"total": @0, @"__reset": @YES};
+    JBWriteJSON(@"stats.json", zero);
+    JBSharedSet(@"stats", zero);
     _specifiers = nil;
     [self reloadSpecifiers];
 }

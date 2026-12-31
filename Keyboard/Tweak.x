@@ -1032,6 +1032,12 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     self.lastStatsFlush = [NSDate date].timeIntervalSince1970;
     JBWriteJSON(@"stats.json", self.stats);
     JBSharedSet(@"stats", self.stats);
+    // ★ 0.3.26：共享层是「只增不减」合并，写完回读一次，
+    //   别的 App / 小助手可能累计得更多，本地内存别落后（否则下次又写回小值）
+    id merged = JBSharedGet(@"stats");
+    if ([merged isKindOfClass:[NSDictionary class]] &&
+        [merged[@"total"] integerValue] > [self.stats[@"total"] integerValue])
+        self.stats = [merged mutableCopy];
 }
 
 - (NSInteger)petLevel {

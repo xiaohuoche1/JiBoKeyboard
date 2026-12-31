@@ -1,5 +1,5 @@
 #!/bin/sh
-# 季伯键盘安装脚本（0.3.25）
+# 季伯键盘安装脚本（0.3.26）
 # 1) 建共享目录并修权限
 # 2) dylib 归位到 /usr/lib/TweakInject（roothide 的 ElleKit 只扫这里）
 # 3) 扫描本机所有 App，把完整 bundle id 名单重写进 Filter/Bundles
@@ -26,7 +26,7 @@ fi
 LOG="$LOGDIR/install.log"
 
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.25"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.26"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
     echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
     # ★ 0.3.22：dylib 由 dpkg 直接落在 /usr/lib/TweakInject（见 Makefile INSTALL_PATH），
@@ -220,10 +220,24 @@ except Exception:
     return 0
 }
 
-gen_bundles
-
-# ---------------------------------------------------------------
-# 存量配置补 __v
+# ★ 0.3.26：安装卡在 95% 的那个阶段就是这里在扫全部 App。
+#   现在加一层缓存：上次扫完记下「App 个数」，本次个数没变且现有名单健康
+#   （≥30 条）就直接跳过扫描；装了新 App 再来一定会重扫。
+T0=$(date +%s)
+APPBASE=$(ls -d /var/containers/Bundle/Application /private/var/containers/Bundle/Application 2>/dev/null | head -1)
+APPCNT=$(ls -1 "$APPBASE" 2>/dev/null | wc -l | tr -d ' ')
+[ -z "$APPCNT" ] && APPCNT=0
+APPCNT_CACHE="$TIDIR/.jibokb_appcount"
+LAST_APPCNT=$(cat "$APPCNT_CACHE" 2>/dev/null | tr -d ' ')
+NOWCNT=$(grep -c "<string>" "$TIDIR/JiBoKeyboard.plist" 2>/dev/null | tr -d ' ')
+[ -z "$NOWCNT" ] && NOWCNT=0
+if [ "$APPCNT" != "0" ] && [ "$APPCNT" = "$LAST_APPCNT" ] && [ "$NOWCNT" -ge 30 ]; then
+    echo "[$(date '+%m-%d %H:%M:%S')] 跳过扫描：App 数未变（$APPCNT），沿用现有 $NOWCNT 条名单" >> "$LOG"
+else
+    gen_bundles
+    [ "$APPCNT" != "0" ] && echo "$APPCNT" > "$APPCNT_CACHE" 2>/dev/null
+fi
+echo "[$(date '+%m-%d %H:%M:%S')] 安装脚本耗时 $(( $(date +%s) - T0 ))s" >> "$LOG"
 # ---------------------------------------------------------------
 if [ -f "$LOGDIR/prefs.json" ] && command -v python3 >/dev/null 2>&1; then
     python3 - "$LOGDIR/prefs.json" >> "$LOG" 2>&1 <<'PYEOF'
@@ -258,5 +272,5 @@ find /var/mobile/Containers/Data/Application/*/Documents/JiBoKeyboard -name "pre
     fi
 done
 
-echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.25 完成" >> "$LOG"
+echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.26 完成" >> "$LOG"
 exit 0

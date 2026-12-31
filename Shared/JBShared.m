@@ -553,8 +553,53 @@ id JBSharedGet(NSString *key) {
     return v;
 }
 
+// ★ 0.3.26：打字统计「只增不减」合并。
+//   原来各进程/小助手各自持有 stats 副本，任何一方把自己那份旧副本写回去
+//   （切换宠物写 prefs 触发的回灌、重装插件后小助手启动补齐、别的 App 落盘），
+//   都会把累计字数抹掉——用户看到的就是「重装清零、换宠物清零」。
+static id JBMergeStatsValue(id existing, id incoming) {
+    if (![incoming isKindOfClass:[NSDictionary class]]) return existing ?: incoming;
+    NSMutableDictionary *in = [incoming mutableCopy];
+    // 设置页「重置打字统计」走显式标记，允许真正清零
+    if ([in[@"__reset"] boolValue]) {
+        [in removeObjectForKey:@"__reset"];
+        return in;
+    }
+    if (![existing isKindOfClass:[NSDictionary class]]) return in;
+    NSMutableDictionary *out = [existing mutableCopy];
+    NSInteger total = MAX([existing[@"total"] integerValue], [in[@"total"] integerValue]);
+    out[@"total"] = @(total);
+    NSString *de = existing[@"date"] ?: @"";
+    NSString *di = in[@"date"] ?: @"";
+    NSComparisonResult cmp = di.length && de.length ? [di compare:de]
+                             : (di.length ? NSOrderedDescending : NSOrderedSame);
+    if (cmp == NSOrderedDescending) {
+        out[@"date"] = di;
+        out[@"today"] = in[@"today"] ?: @0;
+    } else if (cmp == NSOrderedSame) {
+        out[@"today"] = @(MAX([existing[@"today"] integerValue], [in[@"today"] integerValue]));
+    }
+    return out;
+}
+
+// 同一个键要走合并逻辑的只有 stats；其余键保持「后写覆盖」
+static id JBSmartSharedValue(NSString *key, id existing, id incoming) {
+    if (incoming && [key isEqualToString:@"stats"])
+        return JBMergeStatsValue(existing, incoming);
+    return incoming ?: existing;
+}
+
 void JBSharedSet(NSString *key, id obj) {
     if (!key.length) return;
+    @try {
+        if (obj && [key isEqualToString:@"stats"]) {
+            [JBCacheLock() lock];
+            id cur = gSharedCache[key];
+            [JBCacheLock() unlock];
+            if (!cur) cur = JBReadSharedFromDirs(key);
+            obj = JBMergeStatsValue(cur, obj);
+        }
+    } @catch (id e) {}
     [JBCacheLock() lock];
     if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
     if (obj) gSharedCache[key] = obj; else [gSharedCache removeObjectForKey:key];
@@ -576,7 +621,8 @@ void JBReloadSharedCache(void) {
         if (!v) continue;
         [JBCacheLock() lock];
         if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
-        gSharedCache[key] = v;
+        // stats 用合并，避免读到别处的旧副本把累计数抹掉
+        gSharedCache[key] = JBSmartSharedValue(key, gSharedCache[key], v);
         [JBCacheLock() unlock];
     }
 }
@@ -587,6 +633,15 @@ BOOL JBWriteSharedSnapshotToDir(NSString *dir) {
     for (NSString *key in JBSharedKeys()) {
         id v = JBSharedGet(key);
         if (!v) continue;
+        // ★ 写进别人容器前先和那份合并：stats 只增不减
+        if ([key isEqualToString:@"stats"]) {
+            @try {
+                NSString *p = [dir stringByAppendingPathComponent:JBJSONNameForKey(key)];
+                NSData *d = [NSData dataWithContentsOfFile:p];
+                id onDisk = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+                v = JBMergeStatsValue(onDisk, v);
+            } @catch (id e) {}
+        }
         if (JBWriteJSONToDir(dir, JBJSONNameForKey(key), v)) any = YES;
     }
     return any;
@@ -635,7 +690,8 @@ void JBMergeSharedCache(NSString *key, id value) {
     if (!key.length) return;
     [JBCacheLock() lock];
     if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
-    if (value) gSharedCache[key] = value; else [gSharedCache removeObjectForKey:key];
+    if (value) gSharedCache[key] = JBSmartSharedValue(key, gSharedCache[key], value);
+    else [gSharedCache removeObjectForKey:key];
     [JBCacheLock() unlock];
 }
 
