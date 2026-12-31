@@ -939,13 +939,18 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.39"; }
+NSString *JBVersionString(void) { return @"0.3.40"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.40", @"items": @[
+                @"修「有些 App 没有工具条」：这类 App 设的是 inputAccessoryViewController（SwiftUI 的键盘工具条、聊天类自定义栏），UIKit 会完全跳过 inputAccessoryView，hook 压根不触发。现在把它的 view 合并进季伯容器，App 原来那条栏保留，季伯工具条接在下面",
+                @"注入名单自愈：小助手每次开机/注销补扫本机 App 并重写 ElleKit 名单，新装的 App 不用重装插件也能注入（旧版只在安装那一刻扫一次）",
+                @"安装扫描范围补上 /Applications 与 /System/Applications，系统自带 App 也进名单",
+          ]},
           @{@"ver": @"0.3.39", @"items": @[
                 @"修数值调节页排版：内容不再钻到导航栏底下（大号数值原本压住返回键和标题），改为安全区内自上而下「名称 → 大号数值 → 滑块 → 范围提示」",
           ]},

@@ -56,6 +56,13 @@ static NSArray<NSDictionary *> *JBOrderedTabs(void) {
 
 @class JBHostProxy;
 
+// App 自己设的 inputAccessoryViewController 记在这个关联键上（见 Tweak.x 末尾的 hook）
+static const void *kJBAccessoryVCKey = &kJBAccessoryVCKey;
+static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
+    UIViewController *vc = objc_getAssociatedObject(responder, kJBAccessoryVCKey);
+    return [vc isKindOfClass:[UIViewController class]] ? vc : nil;
+}
+
 @interface JBKeyboardManager ()
 @property (nonatomic, strong) UIScrollView *barScroll;
 @property (nonatomic, strong) UIImageView *petFace;
@@ -436,6 +443,15 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
         JBAccessoryContainerView *container =
             objc_getAssociatedObject(responder, kJBContainerKey);
+
+        // App 设的是 inputAccessoryViewController：把它的 view 当「原 accessory」合并进来，
+        // 既保住 App 自己那条栏，又让季伯工具条挂上去。
+        BOOL originalFromVC = NO;
+        if (!original) {
+            UIViewController *avc = JBStashedAccessoryVC(responder);
+            UIView *av = avc ? avc.view : nil;
+            if (av && av != container) { original = av; originalFromVC = YES; }
+        }
         if (!container) {
             container = [[JBAccessoryContainerView alloc]
                 initWithFrame:CGRectMake(0, 0, UIScreen.mainScreen.bounds.size.width, kToolbarH)];
@@ -459,6 +475,13 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         objc_setAssociatedObject(container, kJBOriginalKey, original,
                                  OBJC_ASSOCIATION_ASSIGN);
         if (original && original != container) {
+            if (originalFromVC) {
+                // VC 的 view 常是按 0 宽懒布局的，先给个满宽 + 自适应，避免合并后不显示
+                original.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+                CGFloat w = container.bounds.size.width > 0 ? container.bounds.size.width
+                                                            : UIScreen.mainScreen.bounds.size.width;
+                original.frame = CGRectMake(0, 0, w, MAX(original.frame.size.height, 44));
+            }
             CGFloat oh = original.frame.size.height;
             if (oh <= 0) oh = original.intrinsicContentSize.height;
             if (oh <= 0 || oh == UIViewNoIntrinsicMetric) oh = 44;
@@ -1836,14 +1859,44 @@ static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original)
 - (UIView *)inputAccessoryView {
     return JBAccessoryForResponder(self, %orig);
 }
+- (UIViewController *)inputAccessoryViewController {
+    UIViewController *vc = %orig;
+    @try {
+        if (!JBShouldRunInProcess()) return vc;
+        if (!JBBoolPref(@"enabled", YES)) return vc;      // 总开关关：原样还回去
+        BOOL secure = [(UITextField *)self isSecureTextEntry];
+        if (vc && !secure) {
+            objc_setAssociatedObject(self, kJBAccessoryVCKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return nil;   // 改走 inputAccessoryView，我们在容器里合并它的 view
+        }
+    } @catch (id e) { JBLog(@"UITextField accessoryVC hook 异常: %@", e); }
+    return vc;
+}
 %end
 
 %hook UITextView
 - (UIView *)inputAccessoryView {
     return JBAccessoryForResponder(self, %orig);
 }
+- (UIViewController *)inputAccessoryViewController {
+    UIViewController *vc = %orig;
+    @try {
+        if (!JBShouldRunInProcess()) return vc;
+        if (!JBBoolPref(@"enabled", YES)) return vc;
+        if (vc) {
+            objc_setAssociatedObject(self, kJBAccessoryVCKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return nil;
+        }
+    } @catch (id e) { JBLog(@"UITextView accessoryVC hook 异常: %@", e); }
+    return vc;
+}
 %end
 
+// ★ 0.3.40：有些 App（尤其 SwiftUI 的 .toolbar(placement: .keyboard)、聊天类自定义
+//   accessory）不是设 inputAccessoryView，而是设 inputAccessoryViewController。
+//   UIKit 一旦看到 VC 就完全跳过 inputAccessoryView 的 getter，我们的 hook 根本不触发，
+//   表现就是「这个 App 没有工具条」。这里把 VC 记下来、返回 nil 让 UIKit 走 view 这条路，
+//   再把它的 view 合进我们的容器里（不丢 App 原来那条栏）。
 // WKWebView 网页输入框的第一响应者是私有 WKContentView，运行时查到才 swizzle，
 // 查不到就跳过（网页输入框没有工具条，不影响其它 App）。
 static IMP gWKOrigAccessoryIMP = NULL;

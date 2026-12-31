@@ -478,6 +478,115 @@ static void JBChangedCallback(CFNotificationCenterRef center, void *observer,
     JBDoFullPush([n containsString:@"shared"] ? @"共享数据" : @"配置");
 }
 
+#pragma mark - 注入名单自愈（0.3.40：让新装的 App 也能有工具条）
+
+// ElleKit 的注入名单是 /usr/lib/TweakInject/<tweak>.plist 里的 Filter/Bundles。
+// postinst 只在安装那一刻扫一遍，之后新装的 App 不在名单里 → 该 App 永远没有工具条。
+// 小助手跑在 SpringBoard，每次开机/注销都在这儿补扫一遍，把名单补齐，
+// 新 App 下次启动就直接注入，不用重装插件。
+static NSArray<NSString *> *JBInstalledBundleIDs(void) {
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    @try {
+        Class cls = NSClassFromString(@"LSApplicationWorkspace");
+        SEL sh = sel_registerName("defaultWorkspace");
+        if (cls && [cls respondsToSelector:sh]) {
+            id (*wsFn)(id, SEL) = (id (*)(id, SEL))[cls methodForSelector:sh];
+            id ws = wsFn ? wsFn(cls, sh) : nil;
+            SEL all = sel_registerName("allInstalledApplications");
+            if (ws && [ws respondsToSelector:all]) {
+                id (*allFn)(id, SEL) = (id (*)(id, SEL))[ws methodForSelector:all];
+                id list = allFn ? allFn(ws, all) : nil;
+                if ([list isKindOfClass:[NSArray class]]) {
+                    for (id p in (NSArray *)list) {
+                        SEL b = sel_registerName("bundleIdentifier");
+                        if (![p respondsToSelector:b]) continue;
+                        id (*bFn)(id, SEL) = (id (*)(id, SEL))[p methodForSelector:b];
+                        id bid = bFn ? bFn(p, b) : nil;
+                        if ([bid isKindOfClass:[NSString class]] && [bid length]) [ids addObject:bid];
+                    }
+                }
+            }
+        }
+    } @catch (id e) {}
+    // 兜底：扫三个 App 目录的 Info.plist（LaunchServices 拿不到时）
+    if (ids.count < 20) {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        id (^readBID)(NSString *) = ^id(NSString *appPath) {
+            @try {
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                    [appPath stringByAppendingPathComponent:@"Info.plist"]];
+                NSString *bid = info[@"CFBundleIdentifier"];
+                return [bid isKindOfClass:[NSString class]] && bid.length ? bid : nil;
+            } @catch (id e) { return nil; }
+        };
+        for (NSString *base in @[@"/var/containers/Bundle/Application",
+                                 @"/Applications", @"/System/Applications"]) {
+            @try {
+                for (NSString *t in [fm contentsOfDirectoryAtPath:base error:nil]) {
+                    NSString *dir = [base stringByAppendingPathComponent:t];
+                    if ([t hasSuffix:@".app"]) {
+                        id bid = readBID(dir);
+                        if (bid) [ids addObject:bid];
+                        continue;
+                    }
+                    for (NSString *sub in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+                        if (![sub hasSuffix:@".app"]) continue;
+                        id bid = readBID([dir stringByAppendingPathComponent:sub]);
+                        if (bid) [ids addObject:bid];
+                    }
+                }
+            } @catch (id e) {}
+        }
+    }
+    return ids;
+}
+
+static NSString *JBInjectPlistPath(void) {
+    for (NSString *p in @[@"/var/jb/usr/lib/TweakInject/JiBoKeyboard.plist",
+                          @"/usr/lib/TweakInject/JiBoKeyboard.plist",
+                          @"/var/jb/Library/MobileSubstrate/DynamicLibraries/JiBoKeyboard.plist",
+                          @"/Library/MobileSubstrate/DynamicLibraries/JiBoKeyboard.plist"]) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+static void JBSyncInjectList(void) {
+    @try {
+        NSString *path = JBInjectPlistPath();
+        if (!path.length) { JBLogForce(@"注入名单自愈：找不到 jiBoKeyboard.plist"); return; }
+        NSArray *found = JBInstalledBundleIDs();
+        if (found.count < 20) { JBLogForce(@"注入名单自愈：只扫到 %lu 个 App，放弃改写", (unsigned long)found.count); return; }
+
+        NSMutableArray<NSString *> *bundles = [NSMutableArray arrayWithObject:@"com.apple.UIKit"];
+        NSMutableSet *seen = [NSMutableSet setWithObject:@"com.apple.UIKit"];
+        for (NSString *bid in found) {
+            if ([seen containsObject:bid]) continue;
+            // 键盘扩展（appex）不注入，挂了也是双份
+            if ([bid hasSuffix:@".keyboard"] || [bid hasSuffix:@".Keyboard"] ||
+                [bid hasSuffix:@"-extension"]) continue;
+            [seen addObject:bid];
+            [bundles addObject:bid];
+        }
+        [bundles sortUsingSelector:@selector(compare:)];   // 稳定输出，便于比对
+
+        NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
+        NSArray *oldBundles = old[@"Filter"][@"Bundles"];
+        if ([oldBundles isKindOfClass:[NSArray class]] && [oldBundles isEqualToArray:bundles]) return;
+
+        NSDictionary *plist = @{@"Filter": @{@"Bundles": bundles}};
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:plist
+                            format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        if (!data) return;
+        BOOL ok = [data writeToFile:path atomically:YES];
+        if (!ok) { JBLogForce(@"注入名单自愈：写 %@ 失败（权限）", path); return; }
+        @try { [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @0644} ofItemAtPath:path error:nil]; } @catch (id e) {}
+        JBLogForce(@"注入名单自愈：%lu → %lu 个 bundle", (unsigned long)oldBundles.count, (unsigned long)bundles.count);
+    } @catch (id e) {
+        JBLogForce(@"注入名单自愈异常: %@", e);
+    }
+}
+
 static void JBHelperSyncStart(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -495,6 +604,11 @@ static void JBHelperSyncStart(void) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 JBDoFullPush(@"启动补齐");
+                // ★ 0.3.40：补扫本机 App，补齐 ElleKit 注入名单（新装 App 也能有工具条）
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                               dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    JBSyncInjectList();
+                });
                 // ★ 0.3.25：把存量通知的 bundle id 补成中文显示名（老记录当初没存名字）
                 @try {
                     id list = JBSharedGet(@"notifications");

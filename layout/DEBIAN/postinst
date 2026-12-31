@@ -1,5 +1,5 @@
 #!/bin/sh
-# 季伯键盘安装脚本（0.3.39）
+# 季伯键盘安装脚本（0.3.40）
 # 1) 建共享目录并修权限
 # 2) dylib 归位到 /usr/lib/TweakInject（roothide 的 ElleKit 只扫这里）
 # 3) 扫描本机所有 App，把完整 bundle id 名单重写进 Filter/Bundles
@@ -26,7 +26,7 @@ fi
 LOG="$LOGDIR/install.log"
 
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.39"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.40"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
     echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
     # ★ 0.3.22：dylib 由 dpkg 直接落在 /usr/lib/TweakInject（见 Makefile INSTALL_PATH），
@@ -134,6 +134,14 @@ EOF
     # ★ 0.3.16 的 bug 就在这里少写了一层：只找 <UUID>/Info.plist（不存在）
     # ★ 0.3.19：先走「一次 grep 扫全部 Info.plist」的快路径。
     #   原来每装一次就 fork 223 次 plutil，真机上 dpkg 会卡在 Setting up 好几分钟。
+    for SYSBASE in /Applications /System/Applications; do
+        [ -d "$SYSBASE" ] || continue
+        find "$SYSBASE" -maxdepth 3 -name Info.plist -print0 2>/dev/null \
+            | xargs -0 grep -h -A1 '<key>CFBundleIdentifier</key>' 2>/dev/null \
+            | grep -o '<string>[^<]*</string>' 2>/dev/null \
+            | sed -e 's|<string>||' -e 's|</string>||' >> "$TMPL"
+    done
+
     find "$APPBASE" -maxdepth 3 -name Info.plist -print0 2>/dev/null \
         | xargs -0 grep -h -A1 '<key>CFBundleIdentifier</key>' 2>/dev/null \
         | grep -o '<string>[^<]*</string>' 2>/dev/null \
@@ -272,5 +280,5 @@ find /var/mobile/Containers/Data/Application/*/Documents/JiBoKeyboard -name "pre
     fi
 done
 
-echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.39 完成" >> "$LOG"
+echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.40 完成" >> "$LOG"
 exit 0
