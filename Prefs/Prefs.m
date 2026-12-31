@@ -82,32 +82,35 @@ static void JBWritePref(NSString *key, id value) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.title = self.title ?: @"调节";
+    self.edgesForExtendedLayout = UIRectEdgeNone;   // ★ 0.3.39：不钻到导航栏下面，否则大号数值压到「返回」和标题上
+    if (!self.title.length) self.title = @"调节";
 
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 24, self.view.bounds.size.width - 32, 150)];
+    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
     card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     card.layer.cornerRadius = 12;
-    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [self.view addSubview:card];
 
-    self.valueLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 14, card.bounds.size.width - 32, 44)];
-    self.valueLabel.font = [UIFont boldSystemFontOfSize:34];
-    self.valueLabel.textColor = JBPrimaryColor();
-    self.valueLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [card addSubview:self.valueLabel];
-
-    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(16, 56, card.bounds.size.width - 32, 18)];
+    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectZero];
+    cap.translatesAutoresizingMaskIntoConstraints = NO;
     cap.text = self.title;
-    cap.font = [UIFont systemFontOfSize:12.5];
+    cap.font = [UIFont systemFontOfSize:13];
     cap.textColor = [UIColor secondaryLabelColor];
-    cap.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [card addSubview:cap];
 
-    UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(16, 88, card.bounds.size.width - 32, 32)];
+    self.valueLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.valueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.valueLabel.font = [UIFont boldSystemFontOfSize:32];
+    self.valueLabel.textColor = JBPrimaryColor();
+    self.valueLabel.adjustsFontSizeToFitWidth = YES;
+    self.valueLabel.minimumScaleFactor = 0.6;
+    [card addSubview:self.valueLabel];
+
+    UISlider *sl = [[UISlider alloc] initWithFrame:CGRectZero];
+    sl.translatesAutoresizingMaskIntoConstraints = NO;
     sl.minimumValue = (float)self.minV;
     sl.maximumValue = (float)self.maxV;
     sl.continuous = YES;
-    sl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     double cur = JBDoublePref(self.prefKey, self.defV);
     sl.value = (float)MIN(MAX(cur, self.minV), self.maxV);
     sl.tintColor = JBPrimaryColor();
@@ -115,16 +118,41 @@ static void JBWritePref(NSString *key, id value) {
     [card addSubview:sl];
     self.slider = sl;
 
-    self.valueLabel.text = [self displayValue:sl.value];
-
-    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(16, 190, self.view.bounds.size.width - 32, 60)];
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectZero];
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
     hint.numberOfLines = 0;
     hint.font = [UIFont systemFontOfSize:12.5];
     hint.textColor = [UIColor secondaryLabelColor];
     hint.text = [NSString stringWithFormat:@"范围 %.0f ~ %.0f%@，默认 %.0f%@。拖动即时生效，回到上一页会显示当前值。",
                  self.minV, self.maxV, self.unit ?: @"", self.defV, self.unit ?: @""];
-    hint.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [self.view addSubview:hint];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [card.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [card.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+
+        [cap.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+        [cap.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [cap.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+
+        [self.valueLabel.topAnchor constraintEqualToAnchor:cap.bottomAnchor constant:2],
+        [self.valueLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [self.valueLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+
+        [sl.topAnchor constraintEqualToAnchor:self.valueLabel.bottomAnchor constant:14],
+        [sl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [sl.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [sl.heightAnchor constraintEqualToConstant:32],
+        [card.bottomAnchor constraintEqualToAnchor:sl.bottomAnchor constant:20],
+
+        [hint.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:12],
+        [hint.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:18],
+        [hint.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-18],
+    ]];
+
+    self.valueLabel.text = [self displayValue:sl.value];
 }
 - (void)sliderChanged:(UISlider *)sl {
     double v = (double)sl.value;

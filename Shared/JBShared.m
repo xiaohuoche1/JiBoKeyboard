@@ -939,13 +939,16 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.38"; }
+NSString *JBVersionString(void) { return @"0.3.39"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.39", @"items": @[
+                @"修数值调节页排版：内容不再钻到导航栏底下（大号数值原本压住返回键和标题），改为安全区内自上而下「名称 → 大号数值 → 滑块 → 范围提示」",
+          ]},
           @{@"ver": @"0.3.38", @"items": @[
                 @"修宠物动作失效：每敲一个字重排工具条时给宠物赋 frame，把正在跑的 transform 动画顶掉了，改成只改 bounds + 居中，动画不会再被清掉",
                 @"动作节流从 0.45 秒放宽到 0.3 秒，连打时看得更明显",
