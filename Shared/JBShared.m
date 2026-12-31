@@ -926,13 +926,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.29"; }
+NSString *JBVersionString(void) { return @"0.3.30"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.30", @"items": @[
+                @"「复制」改成整框内容：点一下就把输入框里所有字复制进剪贴板，不再要求先选中（复制后提示已复制多少字）",
+                @"工具条支持双排：设置 → 外观与美化 → 打开「工具条双排」，胶囊一排放不下自动换到第二排",
+          ]},
           @{@"ver": @"0.3.29", @"items": @[
                 @"修「切个 App 今日字数就清零」：统计改成按天记账 + 跨容器取最大值，换 App、重装、换宠物都不再丢数",
                 @"工具条新增「复制 / 粘贴 / 全选」三个直接动作胶囊，点一下作用于当前输入框，不弹面板（可在设置里关）",

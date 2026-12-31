@@ -353,8 +353,10 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [specs addObject:pet];
 
     // ---------- 4 外观 ----------
-    [specs addObject:[self group:@"外观与美化" footer:@"只改季伯工具条和面板的颜色，改不了微信输入法自己的按键。也可以直接在键盘上点「美化」边看边调。"]];
+    [specs addObject:[self group:@"外观与美化" footer:@"只改季伯工具条和面板的颜色，改不了微信输入法自己的按键。也可以直接在键盘上点「美化」边看边调。"
+               @"「工具条双排」：胶囊多到一排放不下时改成两排（工具条高 42→74pt），第一排摆满自动换行。"]];
     [specs addObject:[self switchSpec:@"深色模式自动换深空灰" key:@"skinDarkAuto" def:YES]];
+    [specs addObject:[self switchSpec:@"工具条双排" key:@"skinTwoRow" def:NO]];
     [specs addObject:[self sliderSpec:@"面板圆角" key:@"skinCornerRadius" min:0 max:20 def:12]];
     [specs addObject:[self sliderSpec:@"工具条透明度" key:@"skinOpacity" min:0.3 max:1.0 def:0.92]];
     [specs addObject:[self sliderSpec:@"字体大小" key:@"skinFontScale" min:0.8 max:1.4 def:1.0]];

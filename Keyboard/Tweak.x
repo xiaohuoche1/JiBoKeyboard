@@ -9,7 +9,8 @@
 // 把季伯工具条拼在 App 原 accessory 下方、任意键盘（系统/微信输入法）上方。
 // 文字上屏走当前第一响应者的 UITextInput 通道。
 
-static const CGFloat kToolbarH = 42.0;
+static const CGFloat kToolbarH = 42.0;      // 单排高度（默认）
+static const CGFloat kToolbarH2 = 74.0;     // 双排高度
 static const CGFloat kPanelH = 300.0;
 
 static NSArray<NSDictionary *> *JBTabs(void) {
@@ -99,6 +100,8 @@ static NSArray<NSDictionary *> *JBOrderedTabs(void) {
 - (void)petLongPressed:(UILongPressGestureRecognizer *)g;   // 长按小宠物换下一只
 - (void)petTapped;
 - (void)layoutChips;                    // 按钮间距/胶囊宽度改了就地重排
+- (CGFloat)toolbarHeight;               // 单排 42 / 双排 74（设置里「工具条双排」）
+- (void)flashChip:(UIButton *)chip;      // 动作类胶囊点一下闪一下
 - (NSString *)toolbarSig;               // 哪些胶囊该显示 + 顺序 + 间距的签名
 - (BOOL)syncToolbar;                    // 设置里关了功能后，键盘上立刻把它摘掉
 - (void)askHelperForPrefs;              // 沙盒里读不到设置，直接向小助手要
@@ -372,7 +375,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
                                                        toView:nil];
             toastY = MAX(8, cf.origin.y - 38);
         } else if (self.keyboardFrame.origin.y > 0) {
-            toastY = MAX(8, self.keyboardFrame.origin.y - kToolbarH - 38);
+            toastY = MAX(8, self.keyboardFrame.origin.y - [self toolbarHeight] - 38);
         }
         f.origin = CGPointMake((host.bounds.size.width - f.size.width) / 2.0, toastY);
         toast.frame = f;
@@ -389,7 +392,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     CGFloat h = 0;
     if (self.originalAccessory && self.originalAccessory.superview == container)
         h += container.originalHeight;
-    if (self.toolbar && self.toolbar.superview == container) h += kToolbarH;
+    if (self.toolbar && self.toolbar.superview == container) h += [self toolbarHeight];
     if (self.panel && self.panel.superview == container) h += kPanelH;
     return h;
 }
@@ -474,8 +477,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             y += container.originalHeight;
         }
         if (self.toolbar && self.toolbar.superview == container) {
-            self.toolbar.frame = CGRectMake(0, y, w, kToolbarH);
-            y += kToolbarH;
+            self.toolbar.frame = CGRectMake(0, y, w, [self toolbarHeight]);
+            y += [self toolbarHeight];
         }
         if (self.panel && self.panel.superview == container) {
             self.panel.frame = CGRectMake(0, y, w, kPanelH);
@@ -583,9 +586,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             CGFloat w = host.bounds.size.width;
             CGFloat kbY = self.keyboardFrame.origin.y;
             if (kbY <= 0 || kbY > host.bounds.size.height) kbY = host.bounds.size.height - 300;
-            self.toolbar.frame = CGRectMake(0, kbY - kToolbarH, w, kToolbarH);
+            self.toolbar.frame = CGRectMake(0, kbY - [self toolbarHeight], w, [self toolbarHeight]);
             if (self.panel) {
-                self.panel.frame = CGRectMake(0, kbY - kToolbarH - kPanelH, w, kPanelH);
+                self.panel.frame = CGRectMake(0, kbY - [self toolbarHeight] - kPanelH, w, kPanelH);
                 self.panelContent.frame = CGRectMake(0, 44, w, kPanelH - 44);
             }
             return;
@@ -599,7 +602,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 - (void)buildToolbar {
     BOOL dark = [self isDark];
-    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 375, kToolbarH)];
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 375, [self toolbarHeight])];
     bar.backgroundColor = dark ? [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.96]
                                : [UIColor colorWithWhite:1 alpha:0.88];
     // 顶部不再加渐变细线（真机上就是一条紫色亮边，用户要求去掉）
@@ -664,34 +667,63 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     [self refreshPetLabel];
 }
 
+- (CGFloat)toolbarHeight {
+    return JBBoolPref(@"skinTwoRow", NO) ? kToolbarH2 : kToolbarH;
+}
+
 /// 工具条上的按钮（宠物 + 胶囊）按「按钮间距」「胶囊宽度」重新排一遍。
 /// 以前间距固定 7pt、胶囊宽 30+字数*14 写死，想要宽一点/密一点只能改代码。
 - (void)layoutChips {
     @try {
         UIScrollView *scroll = self.barScroll;
-        if (!scroll) return;
+        if (!scroll || !self.toolbar) return;
+        CGFloat barH = [self toolbarHeight];
         CGFloat gap = MAX(0.0, MIN(24.0, JBDoublePref(@"skinChipGap", 7.0)));
         CGFloat pad = MAX(18.0, MIN(60.0, JBDoublePref(@"skinChipPad", 30.0)));
+        BOOL twoRow = (barH > kToolbarH + 1);
+
+        // 工具条自身高度跟着单/双排走（面板与键盘按这个高度重排）
+        self.toolbar.frame = CGRectMake(self.toolbar.frame.origin.x, self.toolbar.frame.origin.y,
+                                        self.toolbar.frame.size.width, barH);
+        scroll.frame = self.toolbar.bounds;
+
         CGFloat x = 8;
         if (self.petFace) {
-            self.petFace.frame = CGRectMake(x, 5, 32, 32);
+            CGFloat faceY = twoRow ? (barH - 32) / 2.0 : 5;
+            self.petFace.frame = CGRectMake(x, faceY, 32, 32);
             x += 38;
-            self.petLabel.frame = CGRectMake(x, 4, 76, 34);
+            CGFloat labelH = twoRow ? 34 : 34;
+            self.petLabel.frame = CGRectMake(x, twoRow ? (barH - labelH) / 2.0 : 4, 76, labelH);
             x += 80;
         }
+
+        CGFloat avail = scroll.bounds.size.width > 0 ? scroll.bounds.size.width : UIScreen.mainScreen.bounds.size.width;
+        CGFloat rowY[2] = { twoRow ? 7.0 : 7.0, 39.0 };
+        NSInteger row = 0;
+        CGFloat rowStartX = x;
         for (NSDictionary *tab in JBOrderedTabs()) {
             NSString *tid = tab[@"id"];
             UIButton *chip = self.chips[tid];
             if (!chip) continue;
             NSString *name = chip.currentTitle ?: tab[@"name"];
             CGFloat w = pad + name.length * 14.0;
-            chip.frame = CGRectMake(x, 7, w, 28);
+            // 双排：第一排摆满就换第二排（宠物只占第一排左侧）
+            if (twoRow && row == 0 && x + w > avail - 10) {
+                row = 1;
+                x = 8;
+                rowStartX = 8;
+            }
+            chip.frame = CGRectMake(x, rowY[row], w, 28);
             chip.layer.cornerRadius = 14;
             UILabel *badge = self.badges[tid];
-            badge.frame = CGRectMake(x + w - 9, 1, 16, 16);
+            badge.frame = CGRectMake(x + w - 9, rowY[row] - 6, 16, 16);
             x += w + gap;
         }
-        scroll.contentSize = CGSizeMake(x + 4, kToolbarH);
+        scroll.contentSize = CGSizeMake(MAX(x, rowStartX) + 4, barH);
+        (void)rowStartX;
+        scroll.showsVerticalScrollIndicator = NO;
+        JBLog(@"layoutChips 单%s排 barH=%.0f chips宽=%.0f 可用宽=%.0f",
+              twoRow ? "双" : "单", barH, x, avail);
     } @catch (id e) { JBLog(@"layoutChips 异常: %@", e); }
 }
 
@@ -731,9 +763,10 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         if (!JBBoolPref(tab[@"feat"], YES)) continue;
         [m appendFormat:@"%@,", tab[@"id"]];
     }
-    [m appendFormat:@"|pet=%d:%@|gap=%.1f|pad=%.1f|dark=%d",
+    [m appendFormat:@"|pet=%d:%@|gap=%.1f|pad=%.1f|dark=%d|two=%d",
         (int)JBBoolPref(@"featPet", YES), JBPetKind(),
-        JBDoublePref(@"skinChipGap", 7.0), JBDoublePref(@"skinChipPad", 30.0), (int)[self isDark]];
+        JBDoublePref(@"skinChipGap", 7.0), JBDoublePref(@"skinChipPad", 30.0), (int)[self isDark],
+        (int)JBBoolPref(@"skinTwoRow", NO)];
     return m;
 }
 
@@ -754,11 +787,18 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.badges = [NSMutableDictionary dictionary];
         [self buildToolbar];
         if (sup) {
-            self.toolbar.frame = sup.bounds;
+            // 双排时容器高度要跟着变，这里按新高度摆，再让系统重排输入视图
+            CGFloat w = sup.bounds.size.width;
+            CGFloat h = [self toolbarHeight];
+            self.toolbar.frame = CGRectMake(0, MAX(0, sup.bounds.size.height - h), w, h);
             [sup addSubview:self.toolbar];
             [sup bringSubviewToFront:self.toolbar];
+            [self layoutChips];
         }
-        if (self.accessoryContainer) [self.accessoryContainer invalidateIntrinsicContentSize];
+        if (self.accessoryContainer) {
+            [self.accessoryContainer invalidateIntrinsicContentSize];
+            [self scheduleReloadInputViews];
+        }
         JBLog(@"工具条已按最新开关重建 %@", sig);
         return YES;
     } @catch (id e) {
@@ -794,8 +834,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     [self toggleTab:tid];
 }
 
-/// 复制 / 粘贴 / 全选：直接对当前第一响应者走 UIResponderStandardEditActions，
-/// 不弹面板、不改动输入内容，点一下就地生效。
+/// 复制 = 整框内容（不再依赖"先选中再复制"）；粘贴 / 全选仍走系统标准编辑动作。
 - (void)performEditAction:(NSString *)tid sender:(UIButton *)sender {
     @try {
         id r = self.currentResponder;
@@ -804,10 +843,40 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             if (r) self.currentResponder = r;
         }
         if (!r) { JBLog(@"编辑动作 %@ 跳过：没有第一响应者", tid); return; }
-        SEL sel = nil;
-        if ([tid isEqualToString:@"copy"]) sel = @selector(copy:);
-        else if ([tid isEqualToString:@"paste"]) sel = @selector(paste:);
-        else if ([tid isEqualToString:@"all"]) sel = @selector(selectAll:);
+
+        if ([tid isEqualToString:@"copy"]) {
+            NSString *text = nil;
+            // UITextInput 能拿到整段文字（含 UITextField/UITextView/WKContentView）
+            if ([r conformsToProtocol:@protocol(UITextInput)]) {
+                @try {
+                    id<UITextInput> ti = (id<UITextInput>)r;
+                    UITextRange *all = [ti textRangeFromPosition:ti.beginningOfDocument
+                                                      toPosition:ti.endOfDocument];
+                    if (all) text = [ti textInRange:all];
+                } @catch (id e) { JBLog(@"复制读取整框异常: %@", e); }
+            }
+            if (!text.length && [r respondsToSelector:@selector(text)])
+                text = [r valueForKey:@"text"];
+            if (!text.length && [r respondsToSelector:@selector(attributedText)]) {
+                @try {
+                    NSAttributedString *at = [r valueForKey:@"attributedText"];
+                    if ([at isKindOfClass:[NSAttributedString class]]) text = at.string;
+                } @catch (id e) {}
+            }
+            if (![text isKindOfClass:[NSString class]] || !text.length) {
+                JBLog(@"复制跳过：输入框里没有文字（%@）", NSStringFromClass([r class]));
+                [self flashChip:sender];
+                return;
+            }
+            [UIPasteboard generalPasteboard].string = text;
+            JBLog(@"复制整框 %lu 字", (unsigned long)text.length);
+            [self flashChip:sender];
+            [self showToast:[NSString stringWithFormat:@"已复制 %lu 字", (unsigned long)text.length]];
+            return;
+        }
+
+        SEL sel = [tid isEqualToString:@"paste"] ? @selector(paste:)
+                 : [tid isEqualToString:@"all"] ? @selector(selectAll:) : nil;
         if (!sel || ![r respondsToSelector:sel]) {
             JBLog(@"编辑动作 %@ 不支持：%@", tid, NSStringFromClass([r class]));
             return;
@@ -815,14 +884,16 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         typedef void (*JBEditActionFn)(id, SEL, id);
         JBEditActionFn fn = (JBEditActionFn)[r methodForSelector:sel];
         if (fn) fn(r, sel, nil);
-        // 点一下给个轻反馈：胶囊闪一下主色
-        UIColor *old = sender.backgroundColor;
-        sender.backgroundColor = [JBPrimaryColor() colorWithAlphaComponent:0.28];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            sender.backgroundColor = old;
-        });
+        [self flashChip:sender];
     } @catch (id e) { JBLog(@"编辑动作异常 %@: %@", tid, e); }
+}
+
+- (void)flashChip:(UIButton *)chip {
+    if (!chip) return;
+    UIColor *old = chip.backgroundColor;
+    chip.backgroundColor = [JBPrimaryColor() colorWithAlphaComponent:0.28];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ chip.backgroundColor = old; });
 }
 
 - (void)setBadge:(NSString *)tab count:(NSInteger)count {
@@ -971,10 +1042,10 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         CGFloat kbY = self.keyboardFrame.origin.y;
         if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
         // 小屏（SE 一类）上 300pt 会和工具条打架，按可用高度自适应
-        CGFloat maxH = kbY - 44.0 - kToolbarH - 10.0;
+        CGFloat maxH = kbY - 44.0 - [self toolbarHeight] - 10.0;
         CGFloat h = kPanelH;
         if (maxH > 0 && h > maxH) h = MAX(180.0, maxH);
-        CGFloat y = kbY - kToolbarH - 10.0 - h;
+        CGFloat y = kbY - [self toolbarHeight] - 10.0 - h;
         if (y < 44) y = 44;                     // 不顶到状态栏/刘海
         CGRect pf = CGRectMake(0, y, wd, h);
 
