@@ -404,11 +404,17 @@ static void JBPushSharedToAll(void) {
     NSMutableDictionary<NSString *, id> *merged = [NSMutableDictionary dictionary];
     for (NSString *key in keys) {
         NSString *fname = [key stringByAppendingString:@".json"];
+        BOOL isStats = [key isEqualToString:@"stats"];
         id winner = nil;
         NSUInteger winnerCount = 0;
         for (NSString *dir in JBAllSyncDirs()) {
             id obj = JBReadJSONFileInDir(dir, fname);
             if (!obj) continue;
+            // ★ 0.3.31：stats 绝不能「挑一份原样写回所有容器」。
+            //   以前按「数组条数最多」挑赢家，字典一律算 1 条，于是第一个目录那份
+            //   不管多旧都会被当成赢家、盖掉其它容器里今天的字数——表现就是
+            //   「切个 App / 过一会儿今日字数归零」。这里改成逐份合并取最大。
+            if (isStats) { winner = JBMergeStats(winner, obj); continue; }
             NSUInteger cnt = [obj isKindOfClass:[NSArray class]] ? [(NSArray *)obj count] : 1;
             if (cnt > winnerCount) { winnerCount = cnt; winner = obj; }
         }

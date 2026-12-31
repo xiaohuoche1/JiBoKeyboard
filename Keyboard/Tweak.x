@@ -1135,6 +1135,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     //   换 App 时新进程容器里那份 stats.json 往往是旧副本（today=0），
     //   以前直接拿它当准，表现就是「切个 App 今日字数清零」。
     id merged = nil;
+    JBReloadSharedCache();                        // 先按跨目录合并值刷新缓存
     id a = JBSharedGet(@"stats");                 // 已跨目录合并
     if ([a isKindOfClass:[NSDictionary class]]) merged = a;
     id b = JBReadJSON(@"stats.json");             // 自己容器

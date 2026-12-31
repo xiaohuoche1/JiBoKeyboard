@@ -659,8 +659,11 @@ void JBSharedSet(NSString *key, id obj) {
             [JBCacheLock() lock];
             id cur = gSharedCache[key];
             [JBCacheLock() unlock];
-            if (!cur) cur = JBReadSharedFromDirs(key);
-            obj = JBMergeStatsValue(cur, obj);
+            // ★ 0.3.31：永远拿「跨目录合并最大值」当基准。
+            //   只看内存副本时，本进程若是从自己容器里那份旧副本起步，
+            //   就会把别处已经累计好的今日字数盖成小值。
+            id onDisk = JBReadStatsMergedFromDirs();
+            obj = JBMergeStatsValue(JBMergeStatsValue(onDisk, cur), obj);
         }
     } @catch (id e) {}
     [JBCacheLock() lock];
@@ -670,9 +673,18 @@ void JBSharedSet(NSString *key, id obj) {
 
     NSString *name = JBJSONNameForKey(key);
     JBWriteJSONToDir(JBPrivateDir(), name, obj);
+    BOOL isStatsWrite = (obj && [key isEqualToString:@"stats"]);
     for (NSString *g in JBGlobalDirList()) {
         if ([g isEqualToString:JBPrivateDir()]) continue;
-        if (JBDirWritable(g)) { JBWriteJSONToDir(g, name, obj); break; }
+        if (!JBDirWritable(g)) continue;
+        id toWrite = obj;
+        if (isStatsWrite) {   // 先和那份盘上数据合并，绝不覆盖大值
+            NSData *d = [NSData dataWithContentsOfFile:[g stringByAppendingPathComponent:name]];
+            id disk = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+            toWrite = JBMergeStatsValue(disk, obj);
+        }
+        JBWriteJSONToDir(g, name, toWrite);
+        break;
     }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)JBSharedStoreChangedNotif, NULL, NULL, YES);
@@ -680,7 +692,8 @@ void JBSharedSet(NSString *key, id obj) {
 
 void JBReloadSharedCache(void) {
     for (NSString *key in JBSharedKeys()) {
-        id v = JBReadSharedFromDirs(key);
+        id v = [key isEqualToString:@"stats"] ? JBReadStatsMergedFromDirs()
+                                              : JBReadSharedFromDirs(key);
         if (!v) continue;
         [JBCacheLock() lock];
         if (!gSharedCache) gSharedCache = [NSMutableDictionary dictionary];
@@ -926,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.30"; }
+NSString *JBVersionString(void) { return @"0.3.31"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.31", @"items": @[
+                @"彻底修「打字统计归零」：小助手推送时对统计逐份合并取最大（以前会挑第一份原样写回所有容器，空副本一盖就清零）",
+                @"写入侧再加固：写共享数据前一律先与跨容器最大值合并，任何进程都写不回小值",
+          ]},
           @{@"ver": @"0.3.30", @"items": @[
                 @"「复制」改成整框内容：点一下就把输入框里所有字复制进剪贴板，不再要求先选中（复制后提示已复制多少字）",
                 @"工具条支持双排：设置 → 外观与美化 → 打开「工具条双排」，胶囊一排放不下自动换到第二排",
