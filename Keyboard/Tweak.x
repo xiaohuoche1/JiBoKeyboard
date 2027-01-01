@@ -17,6 +17,7 @@ static NSArray<NSDictionary *> *JBTabs(void) {
         @{@"id": @"copy",    @"name": @"复制",   @"feat": @"featCopy",    @"act": @YES},
         @{@"id": @"paste",   @"name": @"粘贴",   @"feat": @"featPaste",   @"act": @YES},
         @{@"id": @"all",     @"name": @"全选",   @"feat": @"featSelectAll", @"act": @YES},
+        @{@"id": @"clear",   @"name": @"清空",   @"feat": @"featClear",   @"act": @YES},
         @{@"id": @"quick",   @"name": @"快捷",   @"feat": @"featShortcut"},
         @{@"id": @"clip",    @"name": @"剪贴板", @"feat": @"featClip"},
         @{@"id": @"code",    @"name": @"验证码", @"feat": @"featCode"},
@@ -131,6 +132,7 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 - (NSString *)toolbarSig;               // 哪些胶囊该显示 + 顺序 + 间距的签名
 - (BOOL)syncToolbar;                    // 设置里关了功能后，键盘上立刻把它摘掉
 - (void)askHelperForPrefs;              // 沙盒里读不到设置，直接向小助手要
+- (void)fillPanelContent:(NSString *)tab;   // 骨架之后异步填内容
 - (void)layoutPanelOverlay;
 - (void)showPanelOverlay;
 - (UIWindow *)ensurePanelWindow;
@@ -825,8 +827,10 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             initWithTarget:self action:@selector(petLongPressed:)]];
         [scroll addSubview:self.petFace];
         x += 38;
-        self.petLabel = [[UILabel alloc] initWithFrame:CGRectMake(x, 4, 76, 34)];
+        self.petLabel = [[UILabel alloc] initWithFrame:CGRectMake(x, 4, 66, 34)];
         self.petLabel.numberOfLines = 2;
+        self.petLabel.adjustsFontSizeToFitWidth = YES;   // 0.3.51：区收窄了，字自动缩一点
+        self.petLabel.minimumScaleFactor = 0.75;
         self.petLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
         self.petLabel.textColor = dark ? [UIColor whiteColor] : [UIColor darkGrayColor];
         [scroll addSubview:self.petLabel];
@@ -897,17 +901,17 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
                                         self.toolbar.frame.size.width, barH);
         scroll.frame = self.toolbar.bounds;
 
-        CGFloat x = 8;
+        CGFloat x = 6;
         if (self.petFace) {
             CGFloat faceY = 5;
             // ★ 0.3.38：这里必须用 bounds + center。宠物动作是给 petFace 改 transform，
             // 一旦在动画运行中给带非单位矩阵的视图赋 frame，UIKit 会把 transform 顶掉，
             // 表现就是「宠物一动不动」——每敲一个字都会走一遍 layout，动画全被这一步清掉。
-            self.petFace.bounds = CGRectMake(0, 0, 32, 32);
-            self.petFace.center = CGPointMake(x + 16.0, faceY + 16.0);
-            x += 38;
-            self.petLabel.frame = CGRectMake(x, 4, 76, 34);
-            x += 80;
+            self.petFace.bounds = CGRectMake(0, 0, 30, 30);
+            self.petFace.center = CGPointMake(x + 15.0, faceY + 16.0);
+            x += 34;
+            self.petLabel.frame = CGRectMake(x, 4, 66, 34);
+            x += 70;
         }
 
         CGFloat avail = scroll.bounds.size.width > 0 ? scroll.bounds.size.width : UIScreen.mainScreen.bounds.size.width;
@@ -1103,6 +1107,38 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             return;
         }
 
+        // ★ 0.3.51：清空当前输入框（把光标前后两段都删掉，Undo 里还能撤回来）
+        if ([tid isEqualToString:@"clear"]) {
+            id<UITextDocumentProxy> px = [self proxy];
+            NSString *before = px.documentContextBeforeInput ?: @"";
+            NSString *after = px.documentContextAfterInput ?: @"";
+            NSUInteger total = before.length + after.length;
+            if (!total) {
+                // proxy 拿不到内容时退一步：直接给输入框置空
+                if ([r respondsToSelector:@selector(setText:)]) {
+                    @try { [r setValue:@"" forKey:@"text"]; } @catch (id e) {}
+                    [self flashChip:sender];
+                    [self showToast:@"已清空输入框"];
+                } else {
+                    [self flashChip:sender];
+                    [self showToast:@"输入框里是空的"];
+                }
+                return;
+            }
+            self.selfInserting = YES;
+            if (after.length &&
+                [px respondsToSelector:@selector(adjustTextPositionByCharacterOffset:)]) {
+                [px adjustTextPositionByCharacterOffset:(NSInteger)after.length];
+                for (NSUInteger i = 0; i < after.length; i++) [px deleteBackward];
+            }
+            for (NSUInteger i = 0; i < before.length; i++) [px deleteBackward];
+            self.selfInserting = NO;
+            JBLog(@"清空输入框 %lu 字", (unsigned long)total);
+            [self flashChip:sender];
+            [self showToast:[NSString stringWithFormat:@"已清空 %lu 字", (unsigned long)total]];
+            return;
+        }
+
         SEL sel = [tid isEqualToString:@"paste"] ? @selector(paste:)
                  : [tid isEqualToString:@"all"] ? @selector(selectAll:) : nil;
         if (!sel || ![r respondsToSelector:sel]) {
@@ -1179,7 +1215,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         CGFloat hostPanelH = [self panelHeight];
         self.panelContent.frame = CGRectMake(0, 44, hostW, hostPanelH - 44);
         for (UIView *v in [self.panelContent.subviews copy]) [v removeFromSuperview];
-        [self buildPanelContent:tab into:self.panelContent];
+        // ★ 0.3.51：先只画标题、把空面板摆上屏（点一下立刻有反应），内容下一轮再填。
+        //   原来 buildPanelContent 里要读剪贴板、点通知图标、算快捷码，同步跑就是那一下卡。
+        [self applyPanelHeader:tab];
         if (self.hostMode) {
             UIView *host = JBKeyWindow();
             if (!host) { [self closePanel]; return; }
@@ -1190,11 +1228,29 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             [self showPanelOverlay];
         }
         [self refreshChipStyles];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![self.openTab isEqualToString:tab]) return;   // 期间关了/换页就不填了
+            [self fillPanelContent:tab];
+        });
         JBLogForce(@"panel open tab=%@ overlay=%d", tab, (int)!self.hostMode);
     } @catch (id e) {
         JBLogForce(@"toggleTab %@ 异常: %@", tab, e);
         [self closePanel];
     }
+}
+
+// ★ 0.3.51：骨架已经上屏，这里只负责把内容填进去并就地重排一次。
+- (void)fillPanelContent:(NSString *)tab {
+    @try {
+        if (!self.panelContent) return;
+        CGFloat w = UIScreen.mainScreen.bounds.size.width;
+        CGFloat h = [self panelHeight];
+        for (UIView *v in [self.panelContent.subviews copy]) [v removeFromSuperview];
+        self.panelContent.frame = CGRectMake(0, 44, w, h - 44);
+        [self buildPanelContent:tab into:self.panelContent];
+        if (self.hostMode) [self layoutBars];
+        else [self layoutPanelOverlay];
+    } @catch (id e) { JBLogForce(@"fillPanelContent %@ 异常: %@", tab, e); }
 }
 
 // 面板开着就地重画内容：只清 panelContent 再重填，窗口不藏不显，不会闪。

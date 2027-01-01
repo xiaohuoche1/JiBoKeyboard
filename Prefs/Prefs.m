@@ -186,6 +186,7 @@ static NSArray<NSArray<NSString *> *> *JBChipTable(void) {
     return @[@[@"copy",    @"复制（选中内容）",             @"featCopy"],
              @[@"paste",   @"粘贴",                       @"featPaste"],
              @[@"all",     @"全选",                       @"featSelectAll"],
+             @[@"clear",   @"清空（清空当前输入框）",       @"featClear"],
              @[@"quick",   @"快捷输入码",                 @"featShortcut"],
              @[@"clip",    @"剪贴板历史",                 @"featClip"],
              @[@"code",    @"验证码 / 取件码",            @"featCode"],

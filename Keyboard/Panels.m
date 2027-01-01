@@ -230,19 +230,37 @@ static void JBWritePref(NSString *key, id value) {
 
 #pragma mark - 入口
 
+static NSDictionary *JBPanelMetaTable(void) {
+    static NSDictionary *meta = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        meta = @{
+            @"quick":   @[@"快捷输入码", @"打码自动展开，也可点选上屏 · 在设置里编辑"],
+            @"clip":    @[@"剪贴板历史", @"点一条直接上屏 · 长按删除这一条"],
+            @"code":    @[@"验证码 / 取件码", @"来自短信与通知 · 点一下填入输入框"],
+            @"notif":   @[@"通知历史", @"划掉的通知也能在这找回 · 点码上屏，点普通通知复制，长按删除"],
+            @"ocr":     @[@"复制图片提取文字", @"识别剪贴板里的图片文字"],
+            @"meme":    @[@"大字表情生成", @"一句话变表情图 · 生成后长按粘贴发送"],
+            @"draft":   @[@"草稿保险箱", @"按 App 保存 · 24 小时自动删 · 点一下恢复"],
+            @"typo":    @[@"错别字检查", @"点一下修正"],
+            @"special": @[@"专用小键盘", @"车牌 / 金额 / 日期"],
+            @"doodle":  @[@"手写涂鸦板", @"画完生成图片 · 长按粘贴发送"],
+            @"skin":    @[@"工具条配色", @"改工具条/面板颜色，改不了输入法按键本身"],
+        };
+    });
+    return meta;
+}
+
+// ★ 0.3.51：标题/副标题单独拿出来先画。面板骨架先上屏，内容下一轮再填，
+//   点胶囊就不会因为「拼内容」那一下卡住才弹出来。
+- (void)applyPanelHeader:(NSString *)tab {
+    NSArray *m = JBPanelMetaTable()[tab];
+    self.panelTitle.text = m.count > 0 ? m[0] : tab;
+    self.panelSub.text = m.count > 1 ? m[1] : @"";
+}
+
 - (void)buildPanelContent:(NSString *)tab into:(UIView *)content {
-    NSDictionary *meta = @{
-        @"quick":   @[@"快捷输入码", @"打码自动展开，也可点选上屏 · 在设置里编辑"],
-        @"code":    @[@"验证码 / 取件码", @"来自短信与通知 · 点一下填入输入框"],
-        @"notif":   @[@"通知历史", @"划掉的通知也能在这找回 · 点码上屏，点普通通知复制，长按删除"],
-        @"ocr":     @[@"复制图片提取文字", @"识别剪贴板里的图片文字"],
-        @"meme":    @[@"大字表情生成", @"一句话变表情图 · 生成后长按粘贴发送"],
-        @"draft":   @[@"草稿保险箱", @"按 App 保存 · 24 小时自动删 · 点一下恢复"],
-        @"typo":    @[@"错别字检查", @"点一下修正"],
-        @"special": @[@"专用小键盘", @"车牌 / 金额 / 日期"],
-        @"doodle":  @[@"手写涂鸦板", @"画完生成图片 · 长按粘贴发送"],
-        @"skin":    @[@"工具条配色", @"改工具条/面板颜色，改不了输入法按键本身"],
-    };
+    NSDictionary *meta = JBPanelMetaTable();
     self.panelTitle.text = meta[tab][0] ?: tab;
     self.panelSub.text = meta[tab][1] ?: @"";
     if ([tab isEqualToString:@"quick"]) [self buildQuick:content];

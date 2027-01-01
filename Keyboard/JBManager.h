@@ -62,6 +62,7 @@ NS_ASSUME_NONNULL_BEGIN
 // -Wobjc-protocol-method-implementation，theos 默认 -Werror 直接编译失败）
 @interface JBKeyboardManager (PanelsAndSkin)
 - (void)buildPanelContent:(NSString *)tab into:(UIView *)content;
+- (void)applyPanelHeader:(NSString *)tab;   // 只画标题/副标题（骨架阶段）
 - (void)applySkin;
 - (UIColor *)themePrimaryColor;  // 当前配色主题主色（选中胶囊等）
 - (UIColor *)themeAccentColor;   // 当前配色主题点缀色（徽标/宠物头像）
