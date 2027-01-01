@@ -318,102 +318,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 
 #pragma mark - 顶部概览卡（版本 + 宠物等级 + 今日/累计字数）
 
-@interface JBOverviewCell : PSTableCell
-@property (nonatomic, strong) UILabel *jbTitleL;
-@property (nonatomic, strong) UILabel *jbSubL;
-@property (nonatomic, strong) UILabel *jbStatsL;
-@property (nonatomic, strong) UIView *card;
-@property (nonatomic, strong) UIView *accentBar;
-@end
-
-@implementation JBOverviewCell
-
-- (instancetype)initWithStyle:(UITableViewCellStyle)style
-               reuseIdentifier:(NSString *)reuseIdentifier
-                    specifier:(PSSpecifier *)specifier {
-    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier];
-    if (!self) return nil;
-    @try {
-        self.backgroundColor = [UIColor clearColor];
-        self.contentView.backgroundColor = [UIColor clearColor];
-        self.selectionStyle = UITableViewCellSelectionStyleNone;
-
-        self.card = [[UIView alloc] init];
-        self.card.translatesAutoresizingMaskIntoConstraints = NO;
-        self.card.layer.cornerRadius = 14;
-        self.card.layer.cornerCurve = kCACornerCurveContinuous;
-        self.card.backgroundColor = [JBTintColor() colorWithAlphaComponent:0.09];
-        self.card.layer.borderWidth = 0.5;
-        self.card.layer.borderColor = [JBTintColor() colorWithAlphaComponent:0.22].CGColor;
-        [self.contentView addSubview:self.card];
-
-        self.accentBar = [[UIView alloc] init];
-        self.accentBar.translatesAutoresizingMaskIntoConstraints = NO;
-        self.accentBar.backgroundColor = JBTintColor();
-        self.accentBar.layer.cornerRadius = 2;
-        [self.card addSubview:self.accentBar];
-
-        self.jbTitleL = [[UILabel alloc] init];
-        self.jbTitleL.translatesAutoresizingMaskIntoConstraints = NO;
-        self.jbTitleL.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
-        self.jbTitleL.textColor = [UIColor labelColor];
-        [self.card addSubview:self.jbTitleL];
-
-        self.jbSubL = [[UILabel alloc] init];
-        self.jbSubL.translatesAutoresizingMaskIntoConstraints = NO;
-        self.jbSubL.font = [UIFont systemFontOfSize:12.5];
-        self.jbSubL.textColor = JBSubColor();
-        self.jbSubL.numberOfLines = 2;
-        [self.card addSubview:self.jbSubL];
-
-        self.jbStatsL = [[UILabel alloc] init];
-        self.jbStatsL.translatesAutoresizingMaskIntoConstraints = NO;
-        self.jbStatsL.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightMedium];
-        self.jbStatsL.textColor = JBTintColor();
-        [self.card addSubview:self.jbStatsL];
-
-        CGFloat pad = 14;
-        [NSLayoutConstraint activateConstraints:@[
-            [self.card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
-            [self.card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-8],
-            [self.card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
-            [self.card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16],
-
-            [self.accentBar.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:pad],
-            [self.accentBar.topAnchor constraintEqualToAnchor:self.card.topAnchor constant:pad],
-            [self.accentBar.widthAnchor constraintEqualToConstant:4],
-            [self.accentBar.heightAnchor constraintEqualToConstant:20],
-
-            [self.jbTitleL.leadingAnchor constraintEqualToAnchor:self.accentBar.trailingAnchor constant:8],
-            [self.jbTitleL.centerYAnchor constraintEqualToAnchor:self.accentBar.centerYAnchor],
-            [self.jbTitleL.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-pad],
-
-            [self.jbStatsL.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:pad],
-            [self.jbStatsL.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-pad],
-            [self.jbStatsL.topAnchor constraintEqualToAnchor:self.jbTitleL.bottomAnchor constant:8],
-
-            [self.jbSubL.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:pad],
-            [self.jbSubL.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-pad],
-            [self.jbSubL.topAnchor constraintEqualToAnchor:self.jbStatsL.bottomAnchor constant:5],
-            [self.jbSubL.bottomAnchor constraintEqualToAnchor:self.card.bottomAnchor constant:-pad],
-        ]];
-    } @catch (id e) {}
-    return self;
-}
-
-- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
-    [super refreshCellContentsWithSpecifier:specifier];
-    @try {
-        NSString *title = [specifier propertyForKey:@"jbTitle"];
-        NSString *stats = [specifier propertyForKey:@"jbStats"];
-        NSString *sub   = [specifier propertyForKey:@"jbSub"];
-        self.jbTitleL.text = title.length ? title : @"季伯键盘";
-        self.jbStatsL.text = stats ?: @"";
-        self.jbSubL.text = sub ?: @"";
-    } @catch (id e) {}
-}
-
-@end
 
 
 #pragma mark - 小宠物形象选择
@@ -630,21 +534,12 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     NSMutableArray *specs = [NSMutableArray array];
     NSMutableArray<NSString *> *sections = [NSMutableArray array];
 
-    // ---------- 0 概览卡（不再用一整段文字当标题） ----------
-    [sections addObject:@""];                       // 这一节不画标题，卡片自己就是头
-    PSSpecifier *ov = [PSSpecifier preferenceSpecifierNamed:@"" target:self set:nil get:nil
-                                                       detail:nil cell:PSStaticTextCell edit:nil];
-    [ov setProperty:@"JBOverviewCell" forKey:@"cellClass"];
-    [ov setProperty:@"季伯键盘" forKey:@"jbTitle"];
-    [ov setProperty:[NSString stringWithFormat:@"版本 %@ · 作者 季伯腾", JBVersionString()]
-             forKey:@"jbSub"];
-    [ov setProperty:[self statsHeaderText] forKey:@"jbStats"];
-    [specs addObject:ov];
-
-    // ---------- 1 总开关 ----------
-    [sections addObject:@"总开关"];
-    [specs addObject:[self group:@"总开关" footer:
-        @"关掉后工具条、面板、宠物全部退出，设置保留。改完不用注销，键盘再弹一次就生效。"]];
+    // ---------- 0 概览卡 + 总开关 ----------
+    // ★ 0.3.47 修正：不再自定义 cellClass（Preferences 里那条路会抛未识别选择器，
+    //   真机直接闪退）。概览卡改成这一节的「分组头视图」，纯 UIView 画，最稳。
+    [sections addObject:@"@card"];
+    [specs addObject:[self group:@"" footer:
+        @"关掉总开关后工具条、面板、宠物全部退出，设置保留；改完不用注销，键盘再弹一次就生效。"]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
 
     // ---------- 2 工具条 ----------
@@ -742,7 +637,8 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)section {
     NSString *title = (section >= 0 && section < (NSInteger)self.jbSections.count)
                         ? self.jbSections[section] : @"";
-    if (!title.length) {   // 概览卡那一节：不画标题，只留一点上边距
+    if ([title isEqualToString:@"@card"]) return [self overviewCardView:tv.bounds.size.width];
+    if (!title.length) {   // 没标题的组：只留一点上边距
         UIView *blank = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 6)];
         return blank;
     }
@@ -758,14 +654,59 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 - (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)section {
     NSString *title = (section >= 0 && section < (NSInteger)self.jbSections.count)
                         ? self.jbSections[section] : @"";
+    if ([title isEqualToString:@"@card"]) return 104.0;
     return title.length ? 30.0 : 6.0;
+}
+
+/// 顶部概览卡：版本 / 作者 / 宠物等级 / 今日与累计字数。纯 frame 画，不用 Auto Layout。
+- (UIView *)overviewCardView:(CGFloat)width {
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 104)];
+    CGFloat w = width - 32;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 6, w, 92)];
+    card.backgroundColor = [JBTintColor() colorWithAlphaComponent:0.09];
+    card.layer.cornerRadius = 14;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 0.5;
+    card.layer.borderColor = [JBTintColor() colorWithAlphaComponent:0.22].CGColor;
+
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(14, 18, 4, 20)];
+    bar.backgroundColor = JBTintColor();
+    bar.layer.cornerRadius = 2;
+    [card addSubview:bar];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(26, 15, w - 40, 26)];
+    title.text = @"季伯键盘";
+    title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+    title.textColor = [UIColor labelColor];
+    [card addSubview:title];
+
+    UILabel *stats = [[UILabel alloc] initWithFrame:CGRectMake(14, 44, w - 28, 18)];
+    stats.text = [self statsHeaderText];
+    stats.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightMedium];
+    stats.textColor = JBTintColor();
+    stats.adjustsFontSizeToFitWidth = YES;
+    stats.minimumScaleFactor = 0.8;
+    [card addSubview:stats];
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 64, w - 28, 16)];
+    sub.text = [NSString stringWithFormat:@"版本 %@ · 作者 季伯腾 · 工具条自动跟随输入法配色",
+                JBVersionString()];
+    sub.font = [UIFont systemFontOfSize:12];
+    sub.textColor = JBSubColor();
+    sub.adjustsFontSizeToFitWidth = YES;
+    sub.minimumScaleFactor = 0.8;
+    [card addSubview:sub];
+
+    [wrap addSubview:card];
+    return wrap;
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
     PSSpecifier *sp = nil;
     @try { sp = [self specifierAtIndexPath:ip]; } @catch (id e) {}
-    if (sp && [sp propertyForKey:@"jbTitle"]) return 92.0;
-    @try { return [super tableView:tv heightForRowAtIndexPath:ip]; } @catch (id e) {}
+    if ([super respondsToSelector:@selector(tableView:heightForRowAtIndexPath:)]) {
+        @try { return [super tableView:tv heightForRowAtIndexPath:ip]; } @catch (id e) {}
+    }
     return UITableViewAutomaticDimension;
 }
 
