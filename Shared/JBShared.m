@@ -939,14 +939,16 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.49"; }
+NSString *JBVersionString(void) { return @"0.3.50"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
-          @{@"ver": @"0.3.46", @"items": @[
+          @{@"ver": @"0.3.50", @"items": @[
+                @"修「更新到 0.3.49 只弹出一句『这一版没有单独写更新说明』」：更新记录那张表被前两次改版插错了层级，0.3.49 和 0.3.46 的条目录进了别人名下，查版本自然查不到。现在每个版本各归各位，0.3.46 以后每一版的说明都能正常弹出",
+          ]},
           @{@"ver": @"0.3.49", @"items": @[
                 @"快捷输入码面板改成矮面板：三条一排的紧凑小卡片，高度跟着条数走（7 条从 300pt 降到 226pt 左右），不再把聊天内容整块盖住",
                 @"点一条快捷码上屏后面板自动收起；通知历史点选复制、错别字修正也一样，修完立刻回到输入状态",
@@ -961,6 +963,7 @@ NSArray<NSDictionary *> *JBChangelogAll(void) {
                 @"修「工具条双排不显示」：以前工具条高度只看开关，开关缓存读到旧值时高度还是单排 42，第二排整条被裁在 bar 外面。现在高度按「实际排了几排」定（排到第二排才 74），浮层窗口高度同步跟着变；排不下才换行，排得下不再留一条空带",
                 @"设置页整理 + 美化：8 个功能分组各归各位（总开关 / 工具条 / 按钮显示 / 小宠物 / 通知历史 / 数据与清理 / 更新内容 / 关于与支持），顶部换成一张概览卡（版本、宠物等级、今日与累计字数），分组标题用强调色、开关统一紫色、清空类危险按钮标红，日志路径等长说明收进分组底部小字",
           ]},
+          @{@"ver": @"0.3.46", @"items": @[
                 @"全局生效（兜底浮层）：有些 App 压根不问系统要 inputAccessoryView（自绘输入框、SwiftUI 的 keyboard toolbar、网页输入框），accessory 那条路一次都不会被调用，之前就是「这个 App 没工具条」。现在键盘弹出后 0.25 秒内如果系统没来要 accessory、或者要了但我们的容器没上屏，就自动挂一层只占工具条高度的独立浮层窗口贴住键盘顶边；一旦 accessory 通道通了立刻让位，绝不同时挂两条",
                 @"设置 → 季伯键盘 → 工具条里新增「全局生效（App 没挂上时自动用浮层兜底）」开关，默认开，关掉就回到只有 accessory 通道的老行为",
           ]},
@@ -1074,6 +1077,9 @@ NSString *JBChangelogText(NSString *ver) {
     NSArray<NSString *> *items = JBChangelogForVersion(ver);
     if (!items.count) return @"（这一版没有单独写更新说明）";
     NSMutableString *s = [NSMutableString string];
-    for (NSString *it in items) [s appendFormat:@"• %@\n", it];
+    for (id it in items) {   // 兜一层：万一某版 items 里混进了非字符串，别把整页带崩
+        if (![it isKindOfClass:[NSString class]]) continue;
+        [s appendFormat:@"• %@\n", it];
+    }
     return s;
 }
