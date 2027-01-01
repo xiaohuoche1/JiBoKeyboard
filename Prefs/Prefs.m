@@ -702,8 +702,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
-    PSSpecifier *sp = nil;
-    @try { sp = [self specifierAtIndexPath:ip]; } @catch (id e) {}
     if ([super respondsToSelector:@selector(tableView:heightForRowAtIndexPath:)]) {
         @try { return [super tableView:tv heightForRowAtIndexPath:ip]; } @catch (id e) {}
     }
