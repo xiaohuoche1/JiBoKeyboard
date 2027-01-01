@@ -939,7 +939,7 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.47"; }
+NSString *JBVersionString(void) { return @"0.3.48"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
@@ -947,6 +947,10 @@ NSArray<NSDictionary *> *JBChangelogAll(void) {
     dispatch_once(&once, ^{
         all = @[
           @{@"ver": @"0.3.46", @"items": @[
+          @{@"ver": @"0.3.48", @"items": @[
+                @"删掉「工具条双排」：真机上承载工具条的那条输入栏高度是系统给的，第二排怎么调都会被裁在栏外（按实际排数反推高度、同步浮层窗口高度都试过，无效）。所以这一项直接下架，工具条固定单排、按钮多就横向滑动，行为确定",
+                @"设置页里对应的「工具条双排」开关一并删掉，不再留一个点了没反应的实验开关",
+          ]},
           @{@"ver": @"0.3.47", @"items": @[
                 @"修「打开短信就闪退」（内核日志铁证：EXC_BAD_ACCESS 在 -[UIResponder _responderWindow]，栈里 500 多帧全是同一个函数递归——响应者链被接成了环，栈直接撞保护页）。原因是 0.3.40 起那条「把 App 的 inputAccessoryViewController 换成 nil、再把它的 view 搬到我们容器」对所有 App 无差别执行，短信的 iMessage 抽屉就是这种 VC。现在短信整进程不注入，这条捷径也只对闲鱼和网页输入框开，其它 App 原样返回自己的 VC",
                 @"加闲鱼探针：键盘一弹就把真正第一响应者的类名、有没有自带 accessory 写进日志",

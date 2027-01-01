@@ -10,7 +10,6 @@
 // 文字上屏走当前第一响应者的 UITextInput 通道。
 
 static const CGFloat kToolbarH = 42.0;      // 单排高度（默认）
-static const CGFloat kToolbarH2 = 74.0;     // 双排高度
 static const CGFloat kPanelH = 300.0;
 
 static NSArray<NSDictionary *> *JBTabs(void) {
@@ -852,7 +851,11 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 - (CGFloat)toolbarHeight {
-    return JBBoolPref(@"skinTwoRow", NO) ? kToolbarH2 : kToolbarH;
+    // ★ 0.3.48：双排彻底删掉。
+    //   真机上无论怎么算高度，承载工具条的那条输入栏都是系统给的固定高度，
+    //   第二排必被裁在栏外（试过按实际排数反推高度、同步浮层窗口高度都没用）。
+    //   现在恒为单排，按钮排不下就横向滑动，行为确定、不会再有半截内容。
+    return kToolbarH;
 }
 
 /// 工具条上的按钮（宠物 + 胶囊）按「按钮间距」「胶囊宽度」重新排一遍。
@@ -866,7 +869,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         CGFloat barH = [self toolbarHeight];
         CGFloat gap = MAX(0.0, MIN(24.0, JBDoublePref(@"skinChipGap", 7.0)));
         CGFloat pad = MAX(18.0, MIN(60.0, JBDoublePref(@"skinChipPad", 30.0)));
-        BOOL twoRow = (barH > kToolbarH + 1);
+        // 0.3.48：双排已删，这里固定单排
 
         // 工具条自身高度跟着单/双排走（面板与键盘按这个高度重排）
         self.toolbar.frame = CGRectMake(self.toolbar.frame.origin.x, self.toolbar.frame.origin.y,
@@ -875,21 +878,19 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
         CGFloat x = 8;
         if (self.petFace) {
-            CGFloat faceY = twoRow ? (barH - 32) / 2.0 : 5;
+            CGFloat faceY = 5;
             // ★ 0.3.38：这里必须用 bounds + center。宠物动作是给 petFace 改 transform，
             // 一旦在动画运行中给带非单位矩阵的视图赋 frame，UIKit 会把 transform 顶掉，
             // 表现就是「宠物一动不动」——每敲一个字都会走一遍 layout，动画全被这一步清掉。
             self.petFace.bounds = CGRectMake(0, 0, 32, 32);
             self.petFace.center = CGPointMake(x + 16.0, faceY + 16.0);
             x += 38;
-            CGFloat labelH = twoRow ? 34 : 34;
-            self.petLabel.frame = CGRectMake(x, twoRow ? (barH - labelH) / 2.0 : 4, 76, labelH);
+            self.petLabel.frame = CGRectMake(x, 4, 76, 34);
             x += 80;
         }
 
         CGFloat avail = scroll.bounds.size.width > 0 ? scroll.bounds.size.width : UIScreen.mainScreen.bounds.size.width;
-        CGFloat rowY[2] = { twoRow ? 7.0 : 7.0, 39.0 };
-        NSInteger row = 0;
+        CGFloat rowY = 7.0;
         CGFloat rowStartX = x;
         for (NSDictionary *tab in JBOrderedTabs()) {
             NSString *tid = tab[@"id"];
@@ -898,39 +899,17 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             NSString *name = chip.currentTitle ?: tab[@"name"];
             CGFloat w = pad + name.length * 14.0;
             // 双排：第一排摆满就换第二排（宠物只占第一排左侧）
-            if (twoRow && row == 0 && x + w > avail - 10) {
-                row = 1;
-                x = 8;
-                rowStartX = 8;
-            }
-            chip.frame = CGRectMake(x, rowY[row], w, 28);
+            // 单排：排不下就继续往右排，靠横向滑动看后面的按钮
+            chip.frame = CGRectMake(x, rowY, w, 28);
             chip.layer.cornerRadius = 14;
             UILabel *badge = self.badges[tid];
-            badge.frame = CGRectMake(x + w - 9, rowY[row] - 6, 16, 16);
+            badge.frame = CGRectMake(x + w - 9, rowY - 6, 16, 16);
             x += w + gap;
         }
         scroll.contentSize = CGSizeMake(MAX(x, rowStartX) + 4, barH);
         (void)rowStartX;
 
-        // ★ 0.3.47：双排「不显示」的真凶在这里。
-        //   以前 bar 高度只看开关（skinTwoRow→74），但实际有没有第二排取决于
-        //   第一排摆不摆得下；反过来，开关读到的是旧缓存时高度仍是 42，
-        //   第二排（y=39）就整条被裁在 bar 外面 —— 真机表现「双排不显示」。
-        //   现在一律按「实际用了几排」定高度，开关只决定要不要换排。
-        NSInteger usedRows = 1;
-        for (NSDictionary *tab in JBOrderedTabs()) {
-            UIButton *c = self.chips[tab[@"id"]];
-            if (c && c.frame.origin.y > 30) { usedRows = 2; break; }
-        }
-        self.barRows = usedRows;
-        CGFloat realH = (usedRows == 2) ? kToolbarH2 : kToolbarH;
-        if (fabs(self.toolbar.frame.size.height - realH) > 0.5) {
-            self.toolbar.frame = CGRectMake(self.toolbar.frame.origin.x, self.toolbar.frame.origin.y,
-                                            self.toolbar.frame.size.width, realH);
-            scroll.frame = self.toolbar.bounds;
-            scroll.contentSize = CGSizeMake(scroll.contentSize.width, realH);
-        }
-        if (self.overlayActive) [self layoutOverlay];   // 浮层窗口高度跟着排数走
+        self.barRows = 1;
 
         // ★ 0.3.32：容器高度校准。
         //   真机现象：双排已经排出来了，但承载工具条的容器还是单排 42pt，
@@ -948,8 +927,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             }
         }
         scroll.showsVerticalScrollIndicator = NO;
-        JBLog(@"layoutChips 开关双排=%d 实排=%ld barH=%.0f chips宽=%.0f 可用宽=%.0f",
-              (int)JBBoolPref(@"skinTwoRow", NO), (long)usedRows,
+        JBLog(@"layoutChips 单排 barH=%.0f chips宽=%.0f 可用宽=%.0f",
               self.toolbar.frame.size.height, x, avail);
     } @catch (id e) { JBLog(@"layoutChips 异常: %@", e); }
     self.chipLayoutBusy = NO;
@@ -994,7 +972,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     [m appendFormat:@"|pet=%d:%@|gap=%.1f|pad=%.1f|dark=%d|two=%d",
         (int)JBBoolPref(@"featPet", YES), JBPetKind(),
         JBDoublePref(@"skinChipGap", 7.0), JBDoublePref(@"skinChipPad", 30.0), (int)[self keyboardIsDark],
-        (int)JBBoolPref(@"skinTwoRow", NO)];
+        0];
     return m;
 }
 

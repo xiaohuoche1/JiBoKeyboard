@@ -549,7 +549,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
          "工具条底色自动跟随输入法（系统键盘灰 / 深灰），不用手动选。"]];
     [specs addObject:[self switchSpec:@"全局生效（App 没挂上时自动用浮层兜底）"
                                   key:@"featOverlayFallback" def:YES]];
-    [specs addObject:[self switchSpec:@"工具条双排（一排放不下换两排）" key:@"skinTwoRow" def:NO]];
     PSSpecifier *order = [PSSpecifier preferenceSpecifierNamed:@"按钮顺序（拖动调整）" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     order->action = @selector(openChipOrder);
