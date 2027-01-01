@@ -1,23 +1,46 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  季伯键盘本体注入目标（0.3.x 系统键盘层）：
-  跑在宿主 App 里，hook 输入框的 inputAccessoryView，工具条拼在 App 原 accessory 下方。
+  季伯键盘本体注入目标（0.3.46 全局生效）：
 
-  0.3.0 曾经「不写 Filter = 全进程注入」，真机证明 roothide 端一个 App 都没进
-  （SpringBoard 小助手能进、本体零加载行），所以现在必须给显式 Bundles。
+  ★ 为什么以前「有的 App 不显示」
+    0.3.0~0.3.45 只写 Filter/Bundles，靠 postinst 扫本机 App 重写名单。
+    这条路有两个天然缺口：
+      1) 名单只在安装那一刻扫一次，之后新装的 App 全都不在名单里；
+      2) 扫描失败 / 权限不对 / 通配符写错（0.3.16 就是这么翻车的）时，
+         名单退化成十几条硬编码系统 App，第三方 App 全军覆没。
+    真机日志铁证：安装日志里反复出现「现有名单只有 20 条，不覆盖备份」，
+    说明名单长期停在 20 条，绝大部分 App 压根没被注入。
 
-  本文件只是出厂兜底名单；正规做法是安装时由 DEBIAN/postinst 扫描设备上所有 App，
-  把完整 bundle id 列表重写进 Filter/Bundles，覆盖用户实际装的每一个 App。
-  com.apple.UIKit 保留在首位：Substrate 系加载器支持按框架 bundle id 匹配，
-  能匹配上就是全 App 注入；匹配不上也不影响后面逐个 App 的名单。
+  ★ 现在的做法：Classes + Bundles 双通道，Mode=Any（任一匹配就注入）
+      Classes   = UIApplication
+        → ElleKit 的注入器支持按「进程里有没有这个 ObjC 类」过滤。
+          凡是能弹键盘的 GUI App 进程一定链接 UIKit、一定有 UIApplication，
+          所以这一条等于「全部 App 进程」通吃，且不依赖任何扫描结果、不依赖文件权限、
+          新装 App 立刻生效，永远不会因为 postinst 失败而失效。
+      Bundles   = 出厂兜底 + postinst 扫描结果
+        → 保留给少数没有 UIApplication 但有输入框的进程（极少见），
+          匹配不上也无害，Classes 那条已经把 App 全盖住了。
+      Mode      = Any
+        → 明确写死「任一条件满足即注入」，不依赖加载器的默认值。
+
+  ★ 为什么不用「不写 Filter」
+    0.3.0 试过，roothide 端一个 App 都没进（ElleKit 在 roothide 上需要显式 Filter）。
+    空 Filter 不可靠，Classes 才是可靠的全量通道。
+
   进程自检（JBShouldRunInProcess）仍会跳过 SpringBoard、设置 App 和 .appex，
-  不会重复挂界面。
+  不会重复挂界面；总开关关掉时也不挂。
 -->
 <plist version="1.0">
 <dict>
     <key>Filter</key>
     <dict>
+        <key>Mode</key>
+        <string>Any</string>
+        <key>Classes</key>
+        <array>
+            <string>UIApplication</string>
+        </array>
         <key>Bundles</key>
         <array>
             <string>com.apple.UIKit</string>
@@ -33,6 +56,7 @@
             <string>com.ss.iphone.ugc.Aweme</string>
             <string>com.xingin.discover</string>
             <string>com.taobao.taobao4iphone</string>
+            <string>com.taobao.idlefish</string>
             <string>com.tencent.QQMusic</string>
             <string>com.sina.weibo</string>
             <string>com.zhihu.ios</string>

@@ -97,6 +97,20 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 // 面板浮层：宿主 accessory 容器高度被系统固定，面板放容器里会溢出到键盘窗口后面
 // （真机 0.3.1 现象：工具条可见、点开面板全被键盘盖住），所以面板单独挂一层窗口。
 @property (nonatomic, strong, nullable) UIWindow *panelWindow;
+
+// ★ 0.3.46 全局兜底浮层：App 自身没有走 inputAccessoryView 那条路时用。
+//   有些 App 的输入框根本不问系统要 accessory —— 自绘输入框、SwiftUI 的
+//   .toolbar(placement:.keyboard)、网页输入框、第三方输入法自绘键盘，
+//   系统一次都不会调用我们的 hook，accessory 通道整条是空的，
+//   表现就是「这个 App 没有工具条」。
+//   这里再挂一层只占工具条高度的独立窗口，位置固定贴键盘顶边，
+//   不依赖任何 App 实现，所有 App 都有。
+@property (nonatomic, strong, nullable) UIWindow *overlayWindow;
+@property (nonatomic, assign) BOOL overlayActive;   // 当前工具条是不是挂在浮层上
+// ★ 0.3.46：这一次键盘弹出期间，系统到底来没来要过 accessory。
+//   这是「该不该用浮层」最可靠的判据 —— 比判断 App 类名/包名稳得多。
+@property (nonatomic, assign) BOOL accessoryRequested;
+@property (nonatomic, assign) NSTimeInterval keyboardShownAt;
 - (void)attachToHostWithKeyboardFrame:(CGRect)kbFrame;
 - (void)buildToolbar;
 - (void)startTimer;
@@ -119,6 +133,13 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 - (void)layoutPanelOverlay;
 - (void)showPanelOverlay;
 - (UIWindow *)ensurePanelWindow;
+// ★ 0.3.46 全局兜底浮层
+- (void)ensureOverlayWindow;
+- (BOOL)shouldUseOverlay;          // 该不该走浮层（钩子没挂上 / 宿主自绘输入框）
+- (void)attachToOverlayIfNeeded;   // 键盘一弹就检查一次，需要就挂浮层
+- (void)layoutOverlay;             // 贴键盘顶边摆工具条
+- (void)detachOverlay;             // 收键盘 / 关总开关 / 换 App 时收掉
+- (void)moveToolbarToHost:(UIView *)host;   // 工具条在两个通道之间搬家
 @property (nonatomic, copy, nullable) NSString *lastSkinSig;
 @property (nonatomic, assign) BOOL statsDirty;              // 统计只标脏，按秒合并落盘
 @property (nonatomic, copy, nullable) NSString *toolbarSigValue;
@@ -161,12 +182,32 @@ static UIResponder *JBFindFirstResponder(UIView *view) {
     return nil;
 }
 
+/// ★ 0.3.46：全窗口找第一响应者。
+/// 浮层模式下没有 accessory 挂载时记下的 responder，只能靠这一条找回来。
+/// 只扫 keyWindow 不够 —— 分屏 / 弹窗 / 自定义窗口的 App 会把输入框放在别的窗口里，
+/// 扫不到就等于「工具条能点但打不出字」。
+static UIResponder *JBFindFirstResponderAnywhere(void) {
+    @try {
+        UIResponder *r = JBFindFirstResponder(JBKeyWindow());
+        if (r) return r;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.hidden || w.alpha <= 0.01) continue;
+                UIResponder *f = JBFindFirstResponder(w);
+                if (f) return f;
+            }
+        }
+    } @catch (id e) {}
+    return nil;
+}
+
 @implementation JBHostProxy
 - (UIResponder *)firstResponder {
     // 优先用 accessory 挂载时记录的输入框；失效时遍历视图树找 isFirstResponder。
     UIResponder *cur = [JBKeyboardManager shared].currentResponder;
     if (cur && cur.isFirstResponder) return cur;
-    UIResponder *found = JBFindFirstResponder(JBKeyWindow());
+    UIResponder *found = JBFindFirstResponderAnywhere();
     if (found) [JBKeyboardManager shared].currentResponder = found;
     return found;
 }
@@ -292,6 +333,33 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 @end
 
+#pragma mark - 全局兜底浮层窗口（0.3.46）
+
+// 窗口只占「工具条那一块」，所以窗口外的一切触摸天然落到下层，不需要额外转发。
+// 窗口内如果没有子视图接住（工具条隐藏/还没建），也要把触摸放下去。
+@interface JBOverlayRootVC : UIViewController
+@end
+@implementation JBOverlayRootVC
+- (void)loadView {
+    JBPassThroughView *v = [[JBPassThroughView alloc] initWithFrame:CGRectZero];
+    v.backgroundColor = [UIColor clearColor];
+    self.view = v;
+}
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleDefault; }
+// 绝不能成为 keyWindow：一旦成了，App 自己弹键盘时窗口归属会乱，
+// 真机表现就是「用了工具条就收不起键盘」。
+- (BOOL)canBecomeKeyWindow { return NO; }
+@end
+
+// 浮层窗口本身也禁止成为 keyWindow（继承 UIWindow 后同样要覆盖）
+@interface JBOverlayWindow : UIWindow
+@end
+@implementation JBOverlayWindow
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeFocused { return NO; }
+@end
+
 @implementation JBKeyboardManager
 
 + (instancetype)shared {
@@ -393,8 +461,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 - (void)showToast:(NSString *)text {
     @try {
-        UIView *host = JBKeyWindow();
-        if (!host) return;
+        // ★ 0.3.46：浮层模式下 Toast 用独立小窗口显示，不挤占工具条窗口。
+        //   （工具条窗口只在工具条那一块，多占高度会和面板浮层抢触摸。）
         UILabel *toast = [[UILabel alloc] init];
         toast.text = text;
         toast.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
@@ -406,7 +474,24 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         [toast sizeToFit];
         CGRect f = toast.frame;
         f.size.width += 28; f.size.height = 30;
+
+        UIView *host = JBKeyWindow();
         CGFloat toastY = 100;
+        if (self.overlayActive && self.overlayWindow) {
+            // 浮层模式：toast 挂在工具条窗口上，位置在工具条内部居中偏上不好看，
+            // 直接用工具条窗口当宿主、放在窗口顶部（窗口只有 42pt 高，toast 30pt 放得下）
+            host = self.overlayWindow.rootViewController.view;
+            f.origin = CGPointMake((host.bounds.size.width - f.size.width) / 2.0,
+                                   MAX(0, (host.bounds.size.height - f.size.height) / 2.0));
+            toast.frame = f;
+            toast.alpha = 0.96;
+            [host addSubview:toast];
+            [UIView animateWithDuration:0.3 delay:1.2 options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{ toast.alpha = 0; }
+                             completion:^(BOOL done) { [toast removeFromSuperview]; }];
+            return;
+        }
+        if (!host) return;
         if (self.accessoryContainer.window) {
             CGRect cf = [self.accessoryContainer convertRect:self.accessoryContainer.bounds
                                                        toView:nil];
@@ -440,6 +525,10 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.currentResponder = responder;
         self.visible = YES;
         self.hostMode = NO;
+        // ★ 0.3.46：系统来要 accessory 了 —— 标记「这条通道通」，
+        //   并收掉兜底浮层，避免两条都挂出现双份工具条。
+        self.accessoryRequested = YES;
+        [self detachOverlay];
 
         JBAccessoryContainerView *container =
             objc_getAssociatedObject(responder, kJBContainerKey);
@@ -561,14 +650,40 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 - (void)noteKeyboardWillShow:(CGRect)frame {
+    // ★ 0.3.46：只有「键盘从隐藏变成可见」才算新一轮会话。
+    //   切表情键盘 / 切输入法 / 高度变化都会走同一条 willShow，
+    //   以前无条件重置会把这个 App 已经确认过的通道状态抹掉，
+    //   真机表现就是「切一次表情键盘，工具条就跳到浮层去了」。
+    BOOL newSession = !self.keyboardVisible;
     self.keyboardVisible = YES;
     self.hidingKeyboard = NO;
     self.visible = YES;
     self.keyboardFrame = frame;
+    if (newSession) {
+        // 新一轮键盘弹出 —— 重置「这次有没有走 accessory」，
+        // 否则上一个 App 的状态会残留，导致这里误判而漏挂/多挂。
+        self.accessoryRequested = NO;
+        self.keyboardShownAt = [NSDate date].timeIntervalSince1970;
+        // ★ 0.3.46：浮层模式没有 accessory 回调顺手记 responder，这里主动抓一次。
+        //   不抓的话工具条上的复制/粘贴/上屏全部找不到输入框。
+        UIResponder *fr = JBFindFirstResponderAnywhere();
+        if (fr && fr.isFirstResponder) self.currentResponder = fr;
+    }
     [self askHelperForPrefs];                      // 向小助手要最新设置（沙盒读不到文件）
     [self syncToolbar];                            // 设置里刚关掉的功能，键盘一弹就消失
     [self startTimer];
     [self tick];
+    if (newSession) {
+        // ★ 0.3.46：accessory 通道没通就上全局浮层。
+        //   延迟一拍，让 UIKit 先走完 inputAccessoryView 那套（如果它要走的话），
+        //   这样「该走 accessory 的 App」不会被浮层抢走，只有真的没挂上才兜底。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self attachToOverlayIfNeeded];
+        });
+    } else if (self.overlayActive) {
+        [self layoutOverlay];                      // 键盘变高变矮，工具条跟着挪
+    }
     if (self.openTab) [self layoutPanelOverlay];   // 切表情键盘/换输入法时键盘高度会变
 }
 
@@ -581,6 +696,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 - (void)willDisappear {
     self.visible = NO;
     if (self.hostMode) self.toolbar.hidden = YES;
+    [self detachOverlay];                 // ★ 0.3.46：浮层跟着键盘一起收
     [self.timer invalidate]; self.timer = nil;
     [self saveDraftIfNeeded:YES];
     [self saveStats];
@@ -598,6 +714,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         [self.chips removeAllObjects];
         [self.badges removeAllObjects];
         [self.accessoryContainer invalidateIntrinsicContentSize];
+        // ★ 0.3.46：总开关关掉 / 拆卸时把兜底浮层一起收，
+        //   否则会留下一层没有任何内容的空窗口挡着屏幕。
+        [self detachOverlay];
         // 让系统重新向输入框要 accessory：总开关已关时会拿到 App 原 accessory
         UIResponder *r = self.currentResponder;
         if (r && r.isFirstResponder && !self.hidingKeyboard) [r reloadInputViews];
@@ -625,8 +744,12 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             [self.toolbar removeFromSuperview]; self.toolbar = nil;
             [self.chips removeAllObjects];
             [self.badges removeAllObjects];
+            self.overlayActive = NO;         // 工具条已销毁，浮层标记要跟着清
             UIResponder *r = self.currentResponder;
             if (r && r.isFirstResponder) [r reloadInputViews];
+            // 浮层模式下 reloadInputViews 不会把工具条找回来，重建后补挂一次
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self attachToOverlayIfNeeded]; });
         } @catch (id e) { JBLog(@"reloadPrefs 异常: %@", e); }
     });
 }
@@ -646,6 +769,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             }
             return;
         }
+        if (self.overlayActive) { [self layoutOverlay]; [self layoutPanelOverlay]; return; }
         [self layoutAccessory];
         [self layoutPanelOverlay];
     } @catch (id e) {}
@@ -917,7 +1041,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     @try {
         id r = self.currentResponder;
         if (!r || ![r isFirstResponder]) {
-            r = JBFindFirstResponder(JBKeyWindow());
+            // ★ 0.3.46：浮层模式下没有 accessory 记下的 responder，必须全窗口找
+            r = JBFindFirstResponderAnywhere();
             if (r) self.currentResponder = r;
         }
         if (!r) { JBLog(@"编辑动作 %@ 跳过：没有第一响应者", tid); return; }
@@ -1152,6 +1277,14 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         sepLine.frame = CGRectMake(0, 43, wd, 0.5);
         UIButton *close = [self.panel viewWithTag:777];
         close.frame = CGRectMake(wd - 60, 4, 56, 36);
+        // ★ 0.3.46：浮层模式下工具条窗口也在最上层。面板浮层的层级必须比它更高，
+        //   否则面板下半截会被工具条窗口盖住（真机表现：面板点不动、只露一半）。
+        if (self.overlayWindow && w.windowScene) {
+            CGFloat top = 0;
+            for (UIWindow *other in w.windowScene.windows)
+                if (other != w) top = MAX(top, other.windowLevel);
+            if (top + 1 > w.windowLevel) w.windowLevel = top + 1;
+        }
     } @catch (id e) {}
 }
 - (void)startTimer {
@@ -1162,13 +1295,183 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     }];
 }
 
+#pragma mark - 全局兜底浮层（0.3.46）
+// 「有的 App 不显示工具条」的根治：accessory 通道挂不上时，改用独立窗口。
+// 判断依据不是「哪个 App」，而是「系统有没有来找过我们要 accessory」——
+// 只要没来，就说明这个 App 不走那条路，直接上浮层。
+
+/// 该不该走浮层：
+///  1) 本进程从来没被系统问过 inputAccessoryView —— 说明这个 App 不用那条路；
+///  2) 问过但容器没挂到 window 上（App 把我们的返回值丢了）；
+///  3) 输入框本身不是 UITextField/UITextView/WKContentView 这类标准控件。
+- (BOOL)shouldUseOverlay {
+    if (self.hostMode) return NO;                 // 旧宿主模式自己会挂，不冲突
+    // 开关放最前：用户关掉这一项就立刻收，不要因为已经挂着就继续挂着
+    if (!JBBoolPref(@"enabled", YES)) return NO;
+    if (!JBBoolPref(@"featOverlayFallback", YES)) return NO;   // 设置里可关
+    if ([self isSecureField]) return NO;          // 密码框不挂工具条
+    if (!self.keyboardVisible) return NO;
+    // 键盘刚弹的头 0.25 秒先让 accessory 通道走完，别抢
+    if ([NSDate date].timeIntervalSince1970 - self.keyboardShownAt < 0.25) return NO;
+
+    // ① accessory 通道这次通了，而且容器已经上屏 → 让位给 accessory，不用浮层。
+    //    （放在 overlayActive 之前：通道一旦通了就立刻让位，绝不允许两条通道同时挂着。）
+    if (self.accessoryRequested) {
+        UIView *container = self.accessoryContainer;
+        if (container && (container.window || container.superview)) return NO;
+    }
+    // ② 已经挂着就一直挂着，直到键盘收起 / 通道换了
+    if (self.overlayActive) return YES;
+    // ③ 系统压根没来要过，或要过但容器没上屏 → 这个 App 不吃 accessory，用浮层
+    return YES;
+}
+
+- (void)ensureOverlayWindow {
+    @try {
+        UIWindowScene *scene = nil;
+        UIResponder *cr = self.currentResponder;
+        UIWindow *hostWin = [cr isKindOfClass:UIView.class] ? ((UIView *)cr).window : nil;
+        if (!hostWin) hostWin = JBKeyWindow();
+        if ([hostWin.window isKindOfClass:UIWindowScene.class]) scene = (UIWindowScene *)hostWin.window;
+        if (!scene) {
+            for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+                if ([s isKindOfClass:UIWindowScene.class] &&
+                    s.activationState == UISceneActivationStateForegroundActive) {
+                    scene = (UIWindowScene *)s; break;
+                }
+            }
+        }
+        if (!scene) return;
+        // 已有的窗口属于别的 scene（分屏 / 换 App / 重建过场景）→ 丢掉重建，
+        // 否则新界面上永远显示不出来。
+        if (self.overlayWindow && self.overlayWindow.windowScene &&
+            self.overlayWindow.windowScene != scene) {
+            [self.toolbar removeFromSuperview];
+            self.overlayWindow.hidden = YES;
+            self.overlayWindow = nil;
+            self.overlayActive = NO;
+            JBLog(@"浮层窗口 scene 变了，重建");
+        }
+        if (self.overlayWindow) return;
+        UIWindow *w = [[JBOverlayWindow alloc] initWithWindowScene:scene];
+        w.frame = CGRectZero;
+        // 必须高过键盘窗口，否则会被键盘盖住
+        CGFloat top = 0;
+        for (UIWindow *other in scene.windows) top = MAX(top, other.windowLevel);
+        w.windowLevel = top + 2;
+        w.backgroundColor = [UIColor clearColor];
+        w.rootViewController = [[JBOverlayRootVC alloc] init];
+        w.hidden = YES;
+        // 不抢第一响应者、不参与键盘管理
+        w.userInteractionEnabled = YES;
+        self.overlayWindow = w;
+        JBLogForce(@"全局浮层窗口已建 level=%.0f scene=%@", w.windowLevel, NSStringFromClass(scene.class));
+    } @catch (id e) { JBLogForce(@"ensureOverlayWindow 异常: %@", e); }
+}
+
+/// 把工具条搬到指定宿主视图（两个通道之间搬家，不重建）
+- (void)moveToolbarToHost:(UIView *)host {
+    @try {
+        if (!host || !self.toolbar) return;
+        if (self.toolbar.superview == host) return;
+        UIView *old = self.toolbar.superview;
+        [self.toolbar removeFromSuperview];
+        [host addSubview:self.toolbar];
+        [host bringSubviewToFront:self.toolbar];
+        // 搬走之后旧的 accessory 容器高度要重算，否则会留下一条 42pt 的空白
+        if (old && old == self.accessoryContainer)
+            [(JBAccessoryContainerView *)old invalidateIntrinsicContentSize];
+    } @catch (id e) {}
+}
+
+- (void)layoutOverlay {
+    @try {
+        UIWindow *w = self.overlayWindow;
+        if (!w || !self.toolbar) return;
+        CGFloat scrW = UIScreen.mainScreen.bounds.size.width;
+        CGFloat scrH = UIScreen.mainScreen.bounds.size.height;
+        CGFloat h = [self toolbarHeight];
+        CGFloat kbY = self.keyboardFrame.origin.y;
+        // 键盘 frame 不是相对整屏时（部分 App 用了自定义容器）按屏幕底部兜底
+        if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
+        CGFloat barY = kbY - h;                  // 工具条顶部（屏幕坐标）
+        if (barY < 44) barY = 44;                // 别顶到刘海/状态栏
+        // ★ 窗口严格等于工具条那一块，不多占一像素。
+        //   窗口越大越容易和「面板浮层」重叠：面板底边就在工具条上方 10pt，
+        //   窗口上沿只要往上多留几像素，面板下半截的点击就会先落到这一层上。
+        w.frame = CGRectMake(0, barY, scrW, h);
+        w.rootViewController.view.frame = CGRectMake(0, 0, scrW, h);
+        self.toolbar.frame = CGRectMake(0, 0, scrW, h);
+        self.toolbar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        if (self.barScroll) self.barScroll.frame = self.toolbar.bounds;
+        [self layoutChips];
+        if (self.openTab) [self layoutPanelOverlay];
+    } @catch (id e) { JBLog(@"layoutOverlay 异常: %@", e); }
+}
+
+- (void)attachToOverlayIfNeeded {
+    @try {
+        if (![self shouldUseOverlay]) {
+            if (self.overlayActive) [self detachOverlay];
+            return;
+        }
+        [self ensureOverlayWindow];
+        UIWindow *w = self.overlayWindow;
+        if (!w) return;
+        if (!self.toolbar) [self buildToolbar];
+        else [self syncToolbar];
+        self.toolbar.hidden = NO;
+        [self moveToolbarToHost:w.rootViewController.view];
+        self.overlayActive = YES;
+        self.visible = YES;
+        w.hidden = NO;
+        // 层级每次重算：键盘窗口可能在这之后才挂进来
+        if (w.windowScene) {
+            CGFloat top = 0;
+            for (UIWindow *other in w.windowScene.windows)
+                if (other != w) top = MAX(top, other.windowLevel);
+            if (top + 2 > w.windowLevel) w.windowLevel = top + 2;
+        }
+        [self layoutOverlay];
+        [self startTimer];
+        JBLogForce(@"全局浮层已启用 responder=%@ kbY=%.0f", 
+                   NSStringFromClass(self.currentResponder.class), self.keyboardFrame.origin.y);
+    } @catch (id e) { JBLogForce(@"attachToOverlayIfNeeded 异常: %@", e); }
+}
+
+- (void)detachOverlay {
+    @try {
+        if (!self.overlayActive && !self.overlayWindow) return;
+        self.overlayActive = NO;
+        // ★ 不在这里摘工具条：窗口一隐藏它就自然不显示了。
+        //   如果此刻 accessory 通道刚好接通，accessoryViewForResponder 里那句
+        //   [container addSubview:self.toolbar] 会自动把它从浮层搬到容器里。
+        //   这里强摘会让工具条短暂没有父视图（真机上就是「工具条闪一下没了」）。
+        self.overlayWindow.hidden = YES;
+        JBLog(@"全局浮层已收起");
+    } @catch (id e) {}
+}
+
+
 - (void)tick {
     @try {
-        if (!self.keyboardVisible && !self.hostMode) return;
+        if (!self.keyboardVisible && !self.hostMode && !self.overlayActive) return;
         if (!JBBoolPref(@"enabled", YES)) { [self detach]; return; }
         // 密码框在 accessory getter 处就只返回 App 原 accessory、工具条根本不上屏；
         // 这里再兜底：字段中途变密码框时关面板、不计数不存草稿。
         if ([self isSecureField]) { if (self.openTab) [self closePanel]; return; }
+
+        // ★ 0.3.46：兜底浮层的重试。
+        //   键盘刚弹的 0.12s 那一拍，App 可能还没把输入框挂到 window 上、
+        //   键盘 frame 也可能还是 0，判断会误判成「该用浮层」。这里每秒复查一次：
+        //   accessory 通道后来通了就自动收掉浮层，一直没通就补挂上。
+        //   （tick 由 0.35s 定时器驱动，切换会在一秒内完成，用户看不出停滞。）
+        if (!self.hostMode && self.keyboardVisible) {
+            BOOL should = [self shouldUseOverlay];
+            if (should && !self.overlayActive) [self attachToOverlayIfNeeded];
+            else if (!should && self.overlayActive) [self detachOverlay];
+            else if (self.overlayActive) [self layoutOverlay];   // 键盘高度变了要跟着挪
+        }
 
         NSString *ctx = [self proxy].documentContextBeforeInput ?: @"";
         [self countTyping:ctx];

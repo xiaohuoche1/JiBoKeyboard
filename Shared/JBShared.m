@@ -939,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.45"; }
+NSString *JBVersionString(void) { return @"0.3.46"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.46", @"items": @[
+                @"全局生效（兜底浮层）：有些 App 压根不问系统要 inputAccessoryView（自绘输入框、SwiftUI 的 keyboard toolbar、网页输入框），accessory 那条路一次都不会被调用，之前就是「这个 App 没工具条」。现在键盘弹出后 0.25 秒内如果系统没来要 accessory、或者要了但我们的容器没上屏，就自动挂一层只占工具条高度的独立浮层窗口贴住键盘顶边；一旦 accessory 通道通了立刻让位，绝不同时挂两条",
+                @"设置 → 季伯键盘 → 工具条里新增「全局生效（App 没挂上时自动用浮层兜底）」开关，默认开，关掉就回到只有 accessory 通道的老行为",
+          ]},
           @{@"ver": @"0.3.45", @"items": @[
                 @"修「日志里看不到微信/豆包/闲鱼」：沙盒 App 写不进 /var/mobile/Library/JiBoKeyboard，它们的日志一直落在自己容器的 Documents/JiBoKeyboard 里，主日志只剩 Sileo、Filza 那几个非沙盒进程 —— 看着像没注入，其实只是写不进来。现在小助手每 8 秒把各容器日志并回主日志，一份文件看全",
                 @"内容同 0.3.44：0.3.42 基础上只加闲鱼（仅该进程补挂自定义输入类），并带上这版日志并流",

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 季伯键盘安装脚本（0.3.45）
+# 季伯键盘安装脚本（0.3.46）
 # 1) 建共享目录并修权限
 # 2) dylib 归位到 /usr/lib/TweakInject（roothide 的 ElleKit 只扫这里）
 # 3) 扫描本机所有 App，把完整 bundle id 名单重写进 Filter/Bundles
@@ -15,7 +15,7 @@ for C in chmod /bin/chmod /usr/bin/chmod /var/jb/usr/bin/chmod /var/jb/bin/chmod
     if "$C" 0777 "$LOGDIR" "$CACHEDIR" 2>/dev/null; then break; fi
 done
 
-# ★ 0.3.45：路径必须按实际存在的那份来定。
+# ★ 0.3.46：路径必须按实际存在的那份来定。
 #   无根包文件落在 /var/jb/usr/lib/TweakInject，隐根落在 /usr/lib/TweakInject；
 #   以前写死 /usr/lib/TweakInject，无根机上体检/写名单全打在空目录上，
 #   日志里看着「ok」但名单其实没更新。
@@ -87,10 +87,36 @@ LOG="$LOGDIR/install.log"
 
 # ---------------------------------------------------------------
 # ---------------------------------------------------------------
-# ★ 0.3.45：这里以前直接同步扫本机全部 App，dpkg 的「Setting up …」会卡好几分钟
-#   （用户实测每次都停在这一行）。现在只 fork 一个后台任务就立刻返回，
-#   扫描在 jibokb_scan.sh 里慢慢做完，写完名单下次 App 启动即生效。
-# ---------------------------------------------------------------
+# ★ 0.3.46：主通道改成 Filter/Classes = UIApplication（全局注入）。
+#   这是「有的 App 不显示工具条」的根治：ElleKit 的注入器支持按进程内
+#   ObjC 类过滤，凡是能弹键盘的 GUI App 进程一定有 UIApplication，
+#   所以不依赖任何扫描结果、不依赖文件权限、新装 App 立刻生效。
+#   这里只做校验 + 同步 + 权限：
+#     1) 确认交付的 plist 里确实有 UIApplication（deb payload 自带）
+#     2) 两个加载器目录内容一致
+#     3) 0666 交给小助手可写
+GLOBAL_PLIST="$TIDIR/JiBoKeyboard.plist"
+HASGLOBAL=$(grep -c "UIApplication" "$GLOBAL_PLIST" 2>/dev/null | tr -d ' ')
+[ -z "$HASGLOBAL" ] && HASGLOBAL=0
+if [ "$HASGLOBAL" -ge 1 ]; then
+    echo "[$(date '+%m-%d %H:%M:%S')] 全局注入通道 OK：Filter/Classes = UIApplication" >> "$LOG"
+else
+    # 极端情况：dpkg 没覆盖到（.bak 同名干扰），从 deb 自带副本恢复
+    for SRC in "$TIDIR/JiBoKeyboard.plist.dist" "$DLDIR/JiBoKeyboard.plist.dist"; do
+        if [ -f "$SRC" ] && grep -q "UIApplication" "$SRC" 2>/dev/null; then
+            cp -f "$SRC" "$GLOBAL_PLIST" 2>/dev/null
+            HASGLOBAL=1
+            echo "[$(date '+%m-%d %H:%M:%S')] 主 plist 已补全局通道 <- $SRC" >> "$LOG"
+            break
+        fi
+    done
+fi
+[ "$HASGLOBAL" -ge 1 ] || \
+    echo "[$(date '+%m-%d %H:%M:%S')] ⚠ 主 plist 仍是纯 Bundles 名单，请重装本 deb" >> "$LOG"
+# 两个加载器目录保持同一份
+if [ "$REAL_DL" != "$REAL_TI" ] && [ -f "$GLOBAL_PLIST" ]; then
+    cp -f "$GLOBAL_PLIST" "$DLDIR/JiBoKeyboard.plist" 2>/dev/null
+fi
 # 名单文件交给 mobile（SpringBoard 小助手）可写：0666。
 # 目录是 root:wheel 755，所以只能就地改写，不能 rename 换新文件。
 for P in "$TIDIR/JiBoKeyboard.plist" "$DLDIR/JiBoKeyboard.plist"; do
@@ -105,5 +131,5 @@ if [ -f "$SCAN" ]; then
 else
     echo "[$(date '+%m-%d %H:%M:%S')] 缺少 $SCAN，跳过名单重扫" >> "$LOG"
 fi
-echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.45 完成" >> "$LOG"
+echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.46 完成" >> "$LOG"
 exit 0

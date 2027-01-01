@@ -1,22 +1,26 @@
 #!/bin/sh
-# 季伯键盘 · 注入名单后台重扫（0.3.41）
-# 以前这段直接在 postinst 里跑，dpkg 会卡在「Setting up …」好几分钟。
-# 现在 postinst 只 fork 一下立刻返回，扫描在本脚本里慢慢做完：
+# 季伯键盘 · 注入名单后台重扫（0.3.46）
+#
+# ★ 0.3.46 起这份扫描只当「补充」，不再是唯一通道。
+#   真机日志铁证：安装日志里长期是「现有名单只有 20 条，不覆盖备份」，
+#   说明扫描一直在失败，名单卡在 20 条硬编码 App 上 —— 这就是
+#   「有的 App 不显示工具条」的根因。
+#   现在 JiBoKeyboard.plist 主通道改成 Filter/Classes = UIApplication
+#   （ElleKit 支持按进程内类过滤，凡是 GUI App 必有 UIApplication），
+#   扫描结果只写进 .manual 旁路文件备份，写不进去也不影响全局生效。
+#
 #   1) 备份现有名单（健康才备份）
 #   2) 扫本机所有 App（自装 App + /Applications + /System/Applications）
-#   3) 重写 Filter/Bundles，失败立刻还原备份
+#   3) 结果写 .manual，不是覆盖主 plist
 #   4) 给存量 prefs.json 补 __v、清理旧无版本副本
 TIDIR="${TIDIR:-/usr/lib/TweakInject}"
 DLDIR="${DLDIR:-/Library/MobileSubstrate/DynamicLibraries}"
 LOG="${LOG:-/var/mobile/Library/JiBoKeyboard/install.log}"
 
-# 备份一份当前生效的名单，扫描失败时立刻还原，绝不留下坏名单
 # ---------------------------------------------------------------
 PLIST="$TIDIR/JiBoKeyboard.plist"
 BACKUP="$TIDIR/JiBoKeyboard.plist.bak"
-# ★ 每次安装都刷新备份：只存「本次安装前的名单」。
-#   之前写成 `[ ! -f "$BACKUP" ]`，导致第二次升级时还原到很久以前那份，
-#   把中间修好的名单又覆盖回去。
+MANUAL="$TIDIR/JiBoKeyboard.manual"     # 扫描结果旁路保存，不覆盖主 plist
 if [ -f "$PLIST" ]; then
     # 先判断现有名单是否健康（条数 ≥ 30 才算可信）
     OLDCNT=$(grep -c "<string>" "$PLIST" 2>/dev/null | tr -d ' ')
@@ -116,67 +120,50 @@ except Exception:
     CNT=$(wc -l < "$TMPL.uniq" 2>/dev/null | tr -d ' ')
     [ -z "$CNT" ] && CNT=0
 
-    # ★ 关键保险：扫出来的少于 30 个说明扫描失效，
-    #   立刻还原备份，绝不让「只有系统 App」的坏名单生效。
+    # ★ 0.3.46：扫描少于 30 个不再动主 plist —— 主通道是靠 Classes=UIApplication，
+    #   扫描只是补充。写日志记录一下就够了。
     if [ "$CNT" -lt 30 ]; then
-        echo "[$(date '+%m-%d %H:%M:%S')] 扫描只得到 $CNT 个，判定失效 → 还原原名单" >> "$LOG"
-        [ -f "$BACKUP" ] && cp -f "$BACKUP" "$PLIST" 2>/dev/null
+        echo "[$(date '+%m-%d %H:%M:%S')] 扫描只得到 $CNT 个（补充名单，主通道 Classes 已覆盖全 App）" >> "$LOG"
         rm -f "$TMPL" "$TMPL.uniq"
         return 1
     fi
 
+    # ★ 0.3.46：结果写 .manual 旁路文件，绝不覆盖主 plist。
+    #   主 plist 是 Classes=UIApplication 的全局通道，被扫描结果覆盖就等于退回老的 20 条名单。
     {
-        echo '<?xml version="1.0" encoding="UTF-8"?>'
-        echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
-        echo '<plist version="1.0">'
-        echo '<dict>'
-        echo '    <key>Filter</key>'
-        echo '    <dict>'
-        echo '        <key>Bundles</key>'
-        echo '        <array>'
-        sed 's/.*/            <string>&<\/string>/' "$TMPL.uniq"
-        echo '        </array>'
-        echo '    </dict>'
-        echo '</dict>'
-        echo '</plist>'
-    } > "$PLIST.new" 2>/dev/null
+        echo "# 季伯键盘扫描补充名单（仅供排查，不参与注入）"
+        echo "# generated $(date '+%Y-%m-%d %H:%M:%S') count=$CNT"
+        cat "$TMPL.uniq"
+    } > "$MANUAL" 2>/dev/null
 
-    if [ -s "$PLIST.new" ]; then
-        mv -f "$PLIST.new" "$PLIST"
-        chmod 0644 "$PLIST" 2>/dev/null
-        echo "[$(date '+%m-%d %H:%M:%S')] 注入名单重建成功：$CNT 个 bundle -> $PLIST" >> "$LOG"
-        # ★ 0.3.22：两个加载器目录都放同一份名单，谁先扫到都是用 214 条这版
-        [ -f "$DLDIR/JiBoKeyboard.plist" ] && cp -f "$PLIST" "$DLDIR/JiBoKeyboard.plist" 2>/dev/null
-        # 验证微信/豆包在不在
-        for k in com.tencent.xin com.bot.doubao; do
-            if grep -q "$k" "$TMPL.uniq"; then
-                echo "    ✓ $k 已覆盖" >> "$LOG"
-            else
-                echo "    ✗ $k 缺失" >> "$LOG"
-            fi
-        done
-    else
-        rm -f "$PLIST.new"
-        echo "[$(date '+%m-%d %H:%M:%S')] 写名单失败 → 还原备份" >> "$LOG"
-        [ -f "$BACKUP" ] && cp -f "$BACKUP" "$PLIST" 2>/dev/null
-    fi
+    echo "[$(date '+%m-%d %H:%M:%S')] 扫描补充名单已写入：$CNT 个 bundle -> $MANUAL" >> "$LOG"
+    # 验证微信/豆包在不在
+    for k in com.tencent.xin com.bot.doubao; do
+        if grep -q "$k" "$TMPL.uniq"; then
+            echo "    ✓ $k 已覆盖" >> "$LOG"
+        else
+            echo "    ✗ $k 缺失" >> "$LOG"
+        fi
+    done
     rm -f "$TMPL" "$TMPL.uniq"
     return 0
 }
 
 # ★ 0.3.26：安装卡在 95% 的那个阶段就是这里在扫全部 App。
-#   现在加一层缓存：上次扫完记下「App 个数」，本次个数没变且现有名单健康
-#   （≥30 条）就直接跳过扫描；装了新 App 再来一定会重扫。
+#   现在加一层缓存：上次扫完记下「App 个数」，本次个数没变且主 plist 还是
+#   Classes 全局通道（0.3.46 起的主通道）就直接跳过扫描。
 T0=$(date +%s)
 APPBASE=$(ls -d /var/containers/Bundle/Application /private/var/containers/Bundle/Application 2>/dev/null | head -1)
 APPCNT=$(ls -1 "$APPBASE" 2>/dev/null | wc -l | tr -d ' ')
 [ -z "$APPCNT" ] && APPCNT=0
 APPCNT_CACHE="$TIDIR/.jibokb_appcount"
 LAST_APPCNT=$(cat "$APPCNT_CACHE" 2>/dev/null | tr -d ' ')
-NOWCNT=$(grep -c "<string>" "$TIDIR/JiBoKeyboard.plist" 2>/dev/null | tr -d ' ')
-[ -z "$NOWCNT" ] && NOWCNT=0
-if [ "$APPCNT" != "0" ] && [ "$APPCNT" = "$LAST_APPCNT" ] && [ "$NOWCNT" -ge 30 ]; then
-    echo "[$(date '+%m-%d %H:%M:%S')] 跳过扫描：App 数未变（$APPCNT），沿用现有 $NOWCNT 条名单" >> "$LOG"
+# ★ 0.3.46：健康判据改成「主 plist 里有没有 UIApplication」，
+#   因为主通道现在是 Classes，老代码数 <string> 条数会永远判定不健康→每次都扫。
+HASGLOBAL=$(grep -c "UIApplication" "$TIDIR/JiBoKeyboard.plist" 2>/dev/null | tr -d ' ')
+[ -z "$HASGLOBAL" ] && HASGLOBAL=0
+if [ "$APPCNT" != "0" ] && [ "$APPCNT" = "$LAST_APPCNT" ] && [ "$HASGLOBAL" -ge 1 ]; then
+    echo "[$(date '+%m-%d %H:%M:%S')] 跳过扫描：App 数未变（$APPCNT），主通道 Classes 已生效" >> "$LOG"
 else
     gen_bundles
     [ "$APPCNT" != "0" ] && echo "$APPCNT" > "$APPCNT_CACHE" 2>/dev/null

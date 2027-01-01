@@ -524,6 +524,11 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     edit->action = @selector(openShortcutEditor);
     [specs addObject:edit];
     [specs addObject:[self switchSpec:@"工具条双排（一排放不下换两排）" key:@"skinTwoRow" def:NO]];
+    // ★ 0.3.46：全局生效率兜底。有些 App 不问系统要 inputAccessoryView（自绘输入框、
+    //   SwiftUI 的 keyboard toolbar、网页输入框），accessory 通道挂不上工具条。
+    //   这一项打开后改用独立浮层窗口贴在键盘顶边，任何 App 都有工具条。
+    [specs addObject:[self switchSpec:@"全局生效（App 没挂上时自动用浮层兜底）"
+                                  key:@"featOverlayFallback" def:YES]];
     for (NSString *tid in JBSavedChipOrder()) {
         for (NSArray<NSString *> *row in JBChipTable()) {
             if (![row[0] isEqualToString:tid]) continue;
