@@ -516,7 +516,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     if (self.originalAccessory && self.originalAccessory.superview == container)
         h += container.originalHeight;
     if (self.toolbar && self.toolbar.superview == container) h += [self toolbarHeight];
-    if (self.panel && self.panel.superview == container) h += kPanelH;
+    if (self.panel && self.panel.superview == container) h += [self panelHeight];
     return h;
 }
 
@@ -624,8 +624,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             y += [self toolbarHeight];
         }
         if (self.panel && self.panel.superview == container) {
-            self.panel.frame = CGRectMake(0, y, w, kPanelH);
-            self.panelContent.frame = CGRectMake(0, 44, w, kPanelH - 44);
+            CGFloat ph = [self panelHeight];
+            self.panel.frame = CGRectMake(0, y, w, ph);
+            self.panelContent.frame = CGRectMake(0, 44, w, ph - 44);
             UIButton *close = [self.panel viewWithTag:777];
             close.frame = CGRectMake(w - 60, 4, 56, 36);
         }
@@ -755,6 +756,25 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     });
 }
 
+// ★ 0.3.49：面板高度不再固定 300。快捷输入码按条数算（三列紧凑卡片），
+//   其余面板照旧 300，最后统一按「键盘顶边到状态栏之间还能用多高」夹一次。
+//   目标是面板不越过屏幕中线去盖聊天内容。
+- (CGFloat)panelHeight {
+    CGFloat h = kPanelH;
+    if ([self.openTab isEqualToString:@"quick"]) {
+        NSUInteger n = [self shortcutMap].count;
+        NSUInteger rows = n ? (n + 2) / 3 : 1;
+        h = 44.0 + 10.0 + rows * 56.0 + 8.0;
+        if (h < 132.0) h = 132.0;
+    }
+    CGFloat scrH = UIScreen.mainScreen.bounds.size.height;
+    CGFloat kbY = self.keyboardFrame.origin.y;
+    if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
+    CGFloat maxH = kbY - 44.0 - [self toolbarHeight] - 10.0;
+    if (maxH > 0 && h > maxH) h = MAX(160.0, maxH);
+    return h;
+}
+
 - (void)layoutBars {
     @try {
         if (self.hostMode) {
@@ -765,8 +785,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             if (kbY <= 0 || kbY > host.bounds.size.height) kbY = host.bounds.size.height - 300;
             self.toolbar.frame = CGRectMake(0, kbY - [self toolbarHeight], w, [self toolbarHeight]);
             if (self.panel) {
-                self.panel.frame = CGRectMake(0, kbY - [self toolbarHeight] - kPanelH, w, kPanelH);
-                self.panelContent.frame = CGRectMake(0, 44, w, kPanelH - 44);
+                CGFloat ph = [self panelHeight];
+                self.panel.frame = CGRectMake(0, kbY - [self toolbarHeight] - ph, w, ph);
+                self.panelContent.frame = CGRectMake(0, 44, w, ph - 44);
             }
             return;
         }
@@ -1155,7 +1176,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.panelTitle.textColor = dark ? [UIColor whiteColor] : [UIColor blackColor];
         // 面板内容按展开后的尺寸建：先定 panelContent 尺寸再填内容
         CGFloat hostW = UIScreen.mainScreen.bounds.size.width;
-        self.panelContent.frame = CGRectMake(0, 44, hostW, kPanelH - 44);
+        CGFloat hostPanelH = [self panelHeight];
+        self.panelContent.frame = CGRectMake(0, 44, hostW, hostPanelH - 44);
         for (UIView *v in [self.panelContent.subviews copy]) [v removeFromSuperview];
         [self buildPanelContent:tab into:self.panelContent];
         if (self.hostMode) {
@@ -1181,7 +1203,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         if (!self.openTab || !self.panel || !self.panelContent) return;
         CGFloat w = UIScreen.mainScreen.bounds.size.width;
         for (UIView *v in [self.panelContent.subviews copy]) [v removeFromSuperview];
-        self.panelContent.frame = CGRectMake(0, 44, w, kPanelH - 44);
+        CGFloat rbH = [self panelHeight];
+        self.panelContent.frame = CGRectMake(0, 44, w, rbH - 44);
         [self buildPanelContent:self.openTab into:self.panelContent];
         if (self.hostMode) [self layoutBars];
         else [self layoutPanelOverlay];
@@ -1260,10 +1283,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         // 键盘顶边（屏幕坐标）；面板底部离工具条留 10pt，不贴着工具条
         CGFloat kbY = self.keyboardFrame.origin.y;
         if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
-        // 小屏（SE 一类）上 300pt 会和工具条打架，按可用高度自适应
-        CGFloat maxH = kbY - 44.0 - [self toolbarHeight] - 10.0;
-        CGFloat h = kPanelH;
-        if (maxH > 0 && h > maxH) h = MAX(180.0, maxH);
+        // 高度由 panelHeight 统一算（快捷输入码按条数走矮面板），这里不再固定 300
+        CGFloat h = [self panelHeight];
         CGFloat y = kbY - [self toolbarHeight] - 10.0 - h;
         if (y < 44) y = 44;                     // 不顶到状态栏/刘海
         CGRect pf = CGRectMake(0, y, wd, h);

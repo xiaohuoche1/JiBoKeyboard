@@ -267,26 +267,33 @@ static void JBWritePref(NSString *key, id value) {
         [self emptyLabel:@"还没有快捷输入码\n去 设置 → 季伯键盘 → 快捷输入码 添加" in:content];
         return;
     }
+    // ★ 0.3.49：两列大卡片在这个面板里太占高度，7 条就顶到 300pt、把聊天内容整块盖住。
+    //   改成三列紧凑卡片（高度 48、行距 56），面板高度跟着条数走，最多只占屏幕下半截。
     UIScrollView *sv = [self scrollIn:content];
-    CGFloat w = content.bounds.size.width, colW = (w - 36) / 2.0;
-    CGFloat y = 10;
+    CGFloat w = content.bounds.size.width;
+    CGFloat pad = 10, gap = 8;
+    CGFloat colW = (w - pad * 2 - gap * 2) / 3.0;
+    CGFloat y = pad;
+    const CGFloat kCardH = 48, kPitch = 56;
     for (NSUInteger i = 0; i < codes.count; i++) {
         NSString *code = codes[i];
         NSString *preview = [self expandShortcutValue:map[code]];
-        if (preview.length > 22) preview = [[preview substringToIndex:22] stringByAppendingString:@"…"];
-        CGRect f = CGRectMake(12 + (i % 2) * (colW + 12), y, colW, 52);
+        if (preview.length > 14) preview = [[preview substringToIndex:14] stringByAppendingString:@"…"];
+        NSUInteger row = i / 3, col = i % 3;
+        CGRect f = CGRectMake(pad + col * (colW + gap), y + row * kPitch, colW, kCardH);
         [sv addSubview:[self cardButton:code sub:preview frame:f
                                  action:@selector(quickTapped:) data:code]];
-        if (i % 2 == 1) y += 62;
     }
-    if (codes.count % 2 == 1) y += 62;
-    sv.contentSize = CGSizeMake(w, y + 6);
+    NSUInteger rows = (codes.count + 2) / 3;
+    sv.contentSize = CGSizeMake(w, y + rows * kPitch + 4);
 }
 
 - (void)quickTapped:(UIButton *)sender {
     NSString *code = objc_getAssociatedObject(sender, kJBDataKey);
     NSString *value = [self shortcutMap][code];
     if (value) [self insertText:[self expandShortcutValue:value]];
+    // ★ 0.3.49：上屏后自动收起面板（原来留在这儿继续挡着对话内容）
+    [self closePanel];
 }
 
 #pragma mark - 剪贴板历史
@@ -567,6 +574,7 @@ static void JBWritePref(NSString *key, id value) {
     [UIPasteboard generalPasteboard].string =
         [NSString stringWithFormat:@"%@\n%@", n[@"title"] ?: @"", n[@"message"] ?: @""];
     [self showToast:@"已复制通知全文"];
+    [self closePanel];   // 0.3.49：点了一条就收起，不再停在面板里
 }
 
 - (void)notifLongPressed:(UILongPressGestureRecognizer *)gr {
@@ -888,6 +896,7 @@ static NSArray<UIColor *> *JBMemePalette(NSInteger style) {
 - (void)typoTapped:(UIButton *)sender {
     NSDictionary *s = objc_getAssociatedObject(sender, kJBDataKey);
     if (s) [self applyTypoFix:s];
+    [self closePanel];   // 0.3.49：修完就收起
 }
 
 #pragma mark - 专用小键盘

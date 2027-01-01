@@ -31,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)noteKeyboardWillHide;
 - (void)willDisappear;
 - (void)layoutBars;
+- (CGFloat)panelHeight;                // 当前面板该用多高（按 tab 与键盘位置算）
 - (void)detach;
 - (void)reloadPrefs;
 - (void)tick;                       // 轮询：计数/快捷码/徽标/草稿/皮肤

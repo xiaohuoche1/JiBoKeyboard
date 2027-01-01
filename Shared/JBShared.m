@@ -939,7 +939,7 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.48"; }
+NSString *JBVersionString(void) { return @"0.3.49"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
@@ -947,6 +947,10 @@ NSArray<NSDictionary *> *JBChangelogAll(void) {
     dispatch_once(&once, ^{
         all = @[
           @{@"ver": @"0.3.46", @"items": @[
+          @{@"ver": @"0.3.49", @"items": @[
+                @"快捷输入码面板改成矮面板：三条一排的紧凑小卡片，高度跟着条数走（7 条从 300pt 降到 226pt 左右），不再把聊天内容整块盖住",
+                @"点一条快捷码上屏后面板自动收起；通知历史点选复制、错别字修正也一样，修完立刻回到输入状态",
+          ]},
           @{@"ver": @"0.3.48", @"items": @[
                 @"删掉「工具条双排」：真机上承载工具条的那条输入栏高度是系统给的，第二排怎么调都会被裁在栏外（按实际排数反推高度、同步浮层窗口高度都试过，无效）。所以这一项直接下架，工具条固定单排、按钮多就横向滑动，行为确定",
                 @"设置页里对应的「工具条双排」开关一并删掉，不再留一个点了没反应的实验开关",
