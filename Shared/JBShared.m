@@ -939,7 +939,7 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.46"; }
+NSString *JBVersionString(void) { return @"0.3.47"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
@@ -947,6 +947,12 @@ NSArray<NSDictionary *> *JBChangelogAll(void) {
     dispatch_once(&once, ^{
         all = @[
           @{@"ver": @"0.3.46", @"items": @[
+          @{@"ver": @"0.3.47", @"items": @[
+                @"修「打开短信就闪退」（内核日志铁证：EXC_BAD_ACCESS 在 -[UIResponder _responderWindow]，栈里 500 多帧全是同一个函数递归——响应者链被接成了环，栈直接撞保护页）。原因是 0.3.40 起那条「把 App 的 inputAccessoryViewController 换成 nil、再把它的 view 搬到我们容器」对所有 App 无差别执行，短信的 iMessage 抽屉就是这种 VC。现在短信整进程不注入，这条捷径也只对闲鱼和网页输入框开，其它 App 原样返回自己的 VC",
+                @"加闲鱼探针：键盘一弹就把真正第一响应者的类名、有没有自带 accessory 写进日志",
+                @"修「工具条双排不显示」：以前工具条高度只看开关，开关缓存读到旧值时高度还是单排 42，第二排整条被裁在 bar 外面。现在高度按「实际排了几排」定（排到第二排才 74），浮层窗口高度同步跟着变；排不下才换行，排得下不再留一条空带",
+                @"设置页整理 + 美化：8 个功能分组各归各位（总开关 / 工具条 / 按钮显示 / 小宠物 / 通知历史 / 数据与清理 / 更新内容 / 关于与支持），顶部换成一张概览卡（版本、宠物等级、今日与累计字数），分组标题用强调色、开关统一紫色、清空类危险按钮标红，日志路径等长说明收进分组底部小字",
+          ]},
                 @"全局生效（兜底浮层）：有些 App 压根不问系统要 inputAccessoryView（自绘输入框、SwiftUI 的 keyboard toolbar、网页输入框），accessory 那条路一次都不会被调用，之前就是「这个 App 没工具条」。现在键盘弹出后 0.25 秒内如果系统没来要 accessory、或者要了但我们的容器没上屏，就自动挂一层只占工具条高度的独立浮层窗口贴住键盘顶边；一旦 accessory 通道通了立刻让位，绝不同时挂两条",
                 @"设置 → 季伯键盘 → 工具条里新增「全局生效（App 没挂上时自动用浮层兜底）」开关，默认开，关掉就回到只有 accessory 通道的老行为",
           ]},

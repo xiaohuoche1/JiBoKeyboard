@@ -38,7 +38,7 @@ fi
 LOG="$LOGDIR/install.log"
 
 {
-    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.45"
+    echo "[$(date '+%m-%d %H:%M:%S')] postinst 0.3.46"
     echo "  perms: $(ls -ld "$LOGDIR" 2>&1)"
     echo "  ti dir: $(ls -ld "$TIDIR" 2>&1)"
     # ★ 0.3.22：dylib 由 dpkg 直接落在 /usr/lib/TweakInject（见 Makefile INSTALL_PATH），

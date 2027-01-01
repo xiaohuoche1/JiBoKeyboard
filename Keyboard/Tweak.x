@@ -111,6 +111,8 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 //   这是「该不该用浮层」最可靠的判据 —— 比判断 App 类名/包名稳得多。
 @property (nonatomic, assign) BOOL accessoryRequested;
 @property (nonatomic, assign) NSTimeInterval keyboardShownAt;
+@property (nonatomic, assign) BOOL chipLayoutBusy;   // 0.3.47：防止 layoutChips↔layoutOverlay 互调成环
+@property (nonatomic, assign) NSInteger barRows;   // 0.3.47：工具条实际用了几排（1/2）
 - (void)attachToHostWithKeyboardFrame:(CGRect)kbFrame;
 - (void)buildToolbar;
 - (void)startTimer;
@@ -856,6 +858,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 /// 工具条上的按钮（宠物 + 胶囊）按「按钮间距」「胶囊宽度」重新排一遍。
 /// 以前间距固定 7pt、胶囊宽 30+字数*14 写死，想要宽一点/密一点只能改代码。
 - (void)layoutChips {
+    if (self.chipLayoutBusy) return;
+    self.chipLayoutBusy = YES;
     @try {
         UIScrollView *scroll = self.barScroll;
         if (!scroll || !self.toolbar) return;
@@ -908,6 +912,26 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         scroll.contentSize = CGSizeMake(MAX(x, rowStartX) + 4, barH);
         (void)rowStartX;
 
+        // ★ 0.3.47：双排「不显示」的真凶在这里。
+        //   以前 bar 高度只看开关（skinTwoRow→74），但实际有没有第二排取决于
+        //   第一排摆不摆得下；反过来，开关读到的是旧缓存时高度仍是 42，
+        //   第二排（y=39）就整条被裁在 bar 外面 —— 真机表现「双排不显示」。
+        //   现在一律按「实际用了几排」定高度，开关只决定要不要换排。
+        NSInteger usedRows = 1;
+        for (NSDictionary *tab in JBOrderedTabs()) {
+            UIButton *c = self.chips[tab[@"id"]];
+            if (c && c.frame.origin.y > 30) { usedRows = 2; break; }
+        }
+        self.barRows = usedRows;
+        CGFloat realH = (usedRows == 2) ? kToolbarH2 : kToolbarH;
+        if (fabs(self.toolbar.frame.size.height - realH) > 0.5) {
+            self.toolbar.frame = CGRectMake(self.toolbar.frame.origin.x, self.toolbar.frame.origin.y,
+                                            self.toolbar.frame.size.width, realH);
+            scroll.frame = self.toolbar.bounds;
+            scroll.contentSize = CGSizeMake(scroll.contentSize.width, realH);
+        }
+        if (self.overlayActive) [self layoutOverlay];   // 浮层窗口高度跟着排数走
+
         // ★ 0.3.32：容器高度校准。
         //   真机现象：双排已经排出来了，但承载工具条的容器还是单排 42pt，
         //   第二排被裁在容器外看不见。系统只在 reloadInputViews 时重新问
@@ -924,9 +948,11 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             }
         }
         scroll.showsVerticalScrollIndicator = NO;
-        JBLog(@"layoutChips 单%s排 barH=%.0f chips宽=%.0f 可用宽=%.0f",
-              twoRow ? "双" : "单", barH, x, avail);
+        JBLog(@"layoutChips 开关双排=%d 实排=%ld barH=%.0f chips宽=%.0f 可用宽=%.0f",
+              (int)JBBoolPref(@"skinTwoRow", NO), (long)usedRows,
+              self.toolbar.frame.size.height, x, avail);
     } @catch (id e) { JBLog(@"layoutChips 异常: %@", e); }
+    self.chipLayoutBusy = NO;
 }
 
 - (void)askHelperForPrefs {
@@ -1390,7 +1416,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         if (!w || !self.toolbar) return;
         CGFloat scrW = UIScreen.mainScreen.bounds.size.width;
         CGFloat scrH = UIScreen.mainScreen.bounds.size.height;
-        CGFloat h = [self toolbarHeight];
+        CGFloat h = self.toolbar.frame.size.height > 1 ? self.toolbar.frame.size.height
+                                                       : [self toolbarHeight];
         CGFloat kbY = self.keyboardFrame.origin.y;
         // 键盘 frame 不是相对整屏时（部分 App 用了自定义容器）按屏幕底部兜底
         if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
@@ -1404,7 +1431,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.toolbar.frame = CGRectMake(0, 0, scrW, h);
         self.toolbar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         if (self.barScroll) self.barScroll.frame = self.toolbar.bounds;
-        [self layoutChips];
+        if (!self.chipLayoutBusy) [self layoutChips];
         if (self.openTab) [self layoutPanelOverlay];
     } @catch (id e) { JBLog(@"layoutOverlay 异常: %@", e); }
 }
@@ -2119,6 +2146,68 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 // 注入过滤是显式 App bundle id 名单（见 JiBoKeyboard.plist，安装时由 postinst 按本机 App 重写）；这些进程不挂工具条：
 // SpringBoard（小助手单独负责）、设置 App、键盘扩展 appex 本身（避免双份）。
+// ★ 0.3.46：整体不注入的进程。
+//   短信（com.apple.MobileSMS）= 真机铁证「打开就闪退」：它的输入区是
+//   iMessage 那条 App 抽屉（accessoryViewController），UIKit 把这条 VC 挂在自己
+//   的输入栈上并依赖它的生命周期；我们把 VC getter 改成返回 nil 之后，UIKit 拿不到
+//   那个 VC，输入栈重建时直接崩。这个 App 不值得冒险，直接整进程退出。
+static BOOL JBIsBlockedProcess(void) {
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
+    static NSArray<NSString *> *blocked = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        blocked = @[
+            @"com.apple.MobileSMS",            // 短信：accessoryVC 被接管后闪退
+            @"com.apple.MobileSMS.MessagesNotificationExtension",
+        ];
+    });
+    return [blocked containsObject:bid];
+}
+
+// 只有这些进程允许把 App 的 inputAccessoryViewController「换成 nil + 合并 view」。
+// 别的 App 一律原样返回它自己的 VC —— 0.3.40 那版对所有 App 都这么干，
+// 短信就是这么崩的；这条捷径只对「本来就没工具条」的闲鱼和 WKWebView 才用。
+static BOOL JBAllowAccessoryVCTakeover(void) {
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
+    return [bid isEqualToString:@"com.taobao.idlefish"];
+}
+
+// ★ 0.3.46：闲鱼专属探针。键盘一弹就把真正的第一响应者类名写进日志，
+//   这样下一版能精确 hook 到类，不用再猜「它到底是不是 UITextView」。
+static UIResponder *JBFindFirstResponderIn(UIView *v) {
+    if (v.isFirstResponder) return v;
+    for (UIView *s in v.subviews) {
+        UIResponder *r = JBFindFirstResponderIn(s);
+        if (r) return r;
+    }
+    return nil;
+}
+
+static void JBProbeIdlefishResponder(void) {
+    @try {
+        UIResponder *fr = nil;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                fr = JBFindFirstResponderIn(w);
+                if (fr) break;
+            }
+            if (fr) break;
+        }
+        if (!fr) { JBLogForce(@"闲鱼探针：没找到第一响应者"); return; }
+        BOOL hasAcc = [fr respondsToSelector:@selector(inputAccessoryView)];
+        BOOL hasVC  = [fr respondsToSelector:@selector(inputAccessoryViewController)];
+        JBLogForce(@"闲鱼探针：第一响应者=%@ hasAccessory=%d hasAccessoryVC=%d 是UITextField=%d 是UITextView=%d 是UITextInput=%d",
+                   NSStringFromClass(fr.class), (int)hasAcc, (int)hasVC,
+                   (int)[fr isKindOfClass:UITextField.class],
+                   (int)[fr isKindOfClass:UITextView.class],
+                   (int)[fr conformsToProtocol:@protocol(UITextInput)]);
+        BOOL accNil = !hasAcc || ![fr valueForKey:@"inputAccessoryView"];
+        JBLogForce(@"闲鱼探针：自带 accessory=%d（0 表示它自己在用一条 accessory）",
+                   (int)!accNil);
+    } @catch (id e) { JBLogForce(@"闲鱼探针异常：%@", e); }
+}
+
 static BOOL JBShouldRunInProcess(void) {
     static BOOL should = NO;
     static dispatch_once_t once;
@@ -2127,7 +2216,8 @@ static BOOL JBShouldRunInProcess(void) {
         NSString *path = NSBundle.mainBundle.bundlePath ?: @"";
         should = ![bid isEqualToString:@"com.apple.springboard"] &&
                  ![bid isEqualToString:@"com.apple.Preferences"] &&
-                 ![path hasSuffix:@".appex"];
+                 ![path hasSuffix:@".appex"] &&
+                 !JBIsBlockedProcess();
     });
     return should;
 }
@@ -2138,7 +2228,8 @@ static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original)
         static BOOL loggedFirstHook = NO;
         if (!loggedFirstHook) {
             loggedFirstHook = YES;
-            JBLogForce(@"首个 inputAccessoryView 回调 responder=%@ hadOriginal=%d",
+            JBLogForce(@"首个 inputAccessoryView 回调 app=%@ responder=%@ hadOriginal=%d",
+                       NSBundle.mainBundle.bundleIdentifier ?: @"",
                        NSStringFromClass(responder.class), original != nil);
         }
         if (!JBShouldRunInProcess()) return original;
@@ -2168,7 +2259,7 @@ static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original)
         if (!JBShouldRunInProcess()) return vc;
         if (!JBBoolPref(@"enabled", YES)) return vc;      // 总开关关：原样还回去
         BOOL secure = [(UITextField *)self isSecureTextEntry];
-        if (vc && !secure) {
+        if (vc && !secure && JBAllowAccessoryVCTakeover()) {
             objc_setAssociatedObject(self, kJBAccessoryVCKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return nil;   // 改走 inputAccessoryView，我们在容器里合并它的 view
         }
@@ -2186,7 +2277,7 @@ static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original)
     @try {
         if (!JBShouldRunInProcess()) return vc;
         if (!JBBoolPref(@"enabled", YES)) return vc;
-        if (vc) {
+        if (vc && JBAllowAccessoryVCTakeover()) {
             objc_setAssociatedObject(self, kJBAccessoryVCKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return nil;
         }
@@ -2353,6 +2444,7 @@ static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer
             NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
             NSString *bundlePath = NSBundle.mainBundle.bundlePath ?: @"";
             BOOL appLike = bid.length > 0 && ![bundlePath hasSuffix:@".appex"];
+            if (JBIsBlockedProcess()) return;   // 0.3.46：短信等进程彻底不进
             BOOL run = JBShouldRunInProcess();
             if (appLike) {
                 JBLogForce(@"季伯键盘本体 ctor 进入 app=%@ run=%d dir=%@", bid, (int)run, JBSharedDir());
@@ -2372,6 +2464,14 @@ static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer
                 JBPrefsPushedCallback, (__bridge CFStringRef)JBSharedPushedNotif,
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
             JBHookWKContentView();
+            NSString *jbb = NSBundle.mainBundle.bundleIdentifier ?: @"";
+            if ([jbb isEqualToString:@"com.taobao.idlefish"]) {
+                [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardDidShowNotification
+                                                                  object:nil queue:nil
+                                                              usingBlock:^(NSNotification *n) {
+                    JBProbeIdlefishResponder();
+                }];
+            }
             // ★ 0.3.44：只给闲鱼补挂自定义输入类（两次，覆盖懒加载）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ JBHookIdlefishInputClasses(); });

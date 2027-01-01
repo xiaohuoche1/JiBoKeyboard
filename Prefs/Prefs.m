@@ -9,6 +9,22 @@
 static NSString *const JBAuthorRepo = @"https://xiaohuoche1.github.io/jibo-repo/";
 static const NSInteger JBQQGroupUin = 934601686;
 
+#pragma mark - 视觉基调
+
+// 0.3.47：设置页统一一套颜色。
+// 分组标题/开关/链接行都用同一个强调色，危险操作单独用红，
+// 不再让系统默认的灰标题灰开关把整页看得像半成品。
+static UIColor *JBTintColor(void) {
+    return [UIColor colorWithRed:0.361 green:0.365 blue:0.839 alpha:1.0];   // #5C5DD6
+}
+static UIColor *JBDangerColor(void) {
+    return [UIColor colorWithRed:0.878 green:0.251 blue:0.251 alpha:1.0];   // #E04040
+}
+static UIColor *JBSubColor(void) {
+    return [UIColor secondaryLabelColor];
+}
+
+
 static void JBWritePref(NSString *key, id value) {
     // 写缓存 + 全局文件 + 带载荷的 Darwin 广播：App 里的键盘立刻同步
     JBSetPrefValue(key, value);
@@ -297,7 +313,108 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 #pragma mark - 设置主页
 
 @interface JiBoKeyboardRootController : PSListController
+@property (nonatomic, copy) NSArray<NSString *> *jbSections;   // 每个 section 的标题（空串=不画标题）
 @end
+
+#pragma mark - 顶部概览卡（版本 + 宠物等级 + 今日/累计字数）
+
+@interface JBOverviewCell : PSTableCell
+@property (nonatomic, strong) UILabel *jbTitleL;
+@property (nonatomic, strong) UILabel *jbSubL;
+@property (nonatomic, strong) UILabel *jbStatsL;
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIView *accentBar;
+@end
+
+@implementation JBOverviewCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style
+               reuseIdentifier:(NSString *)reuseIdentifier
+                    specifier:(PSSpecifier *)specifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier];
+    if (!self) return nil;
+    @try {
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        self.card = [[UIView alloc] init];
+        self.card.translatesAutoresizingMaskIntoConstraints = NO;
+        self.card.layer.cornerRadius = 14;
+        self.card.layer.cornerCurve = kCACornerCurveContinuous;
+        self.card.backgroundColor = [JBTintColor() colorWithAlphaComponent:0.09];
+        self.card.layer.borderWidth = 0.5;
+        self.card.layer.borderColor = [JBTintColor() colorWithAlphaComponent:0.22].CGColor;
+        [self.contentView addSubview:self.card];
+
+        self.accentBar = [[UIView alloc] init];
+        self.accentBar.translatesAutoresizingMaskIntoConstraints = NO;
+        self.accentBar.backgroundColor = JBTintColor();
+        self.accentBar.layer.cornerRadius = 2;
+        [self.card addSubview:self.accentBar];
+
+        self.jbTitleL = [[UILabel alloc] init];
+        self.jbTitleL.translatesAutoresizingMaskIntoConstraints = NO;
+        self.jbTitleL.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+        self.jbTitleL.textColor = [UIColor labelColor];
+        [self.card addSubview:self.jbTitleL];
+
+        self.jbSubL = [[UILabel alloc] init];
+        self.jbSubL.translatesAutoresizingMaskIntoConstraints = NO;
+        self.jbSubL.font = [UIFont systemFontOfSize:12.5];
+        self.jbSubL.textColor = JBSubColor();
+        self.jbSubL.numberOfLines = 2;
+        [self.card addSubview:self.jbSubL];
+
+        self.jbStatsL = [[UILabel alloc] init];
+        self.jbStatsL.translatesAutoresizingMaskIntoConstraints = NO;
+        self.jbStatsL.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightMedium];
+        self.jbStatsL.textColor = JBTintColor();
+        [self.card addSubview:self.jbStatsL];
+
+        CGFloat pad = 14;
+        [NSLayoutConstraint activateConstraints:@[
+            [self.card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+            [self.card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-8],
+            [self.card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
+            [self.card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16],
+
+            [self.accentBar.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:pad],
+            [self.accentBar.topAnchor constraintEqualToAnchor:self.card.topAnchor constant:pad],
+            [self.accentBar.widthAnchor constraintEqualToConstant:4],
+            [self.accentBar.heightAnchor constraintEqualToConstant:20],
+
+            [self.jbTitleL.leadingAnchor constraintEqualToAnchor:self.accentBar.trailingAnchor constant:8],
+            [self.jbTitleL.centerYAnchor constraintEqualToAnchor:self.accentBar.centerYAnchor],
+            [self.jbTitleL.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-pad],
+
+            [self.jbStatsL.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:pad],
+            [self.jbStatsL.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-pad],
+            [self.jbStatsL.topAnchor constraintEqualToAnchor:self.jbTitleL.bottomAnchor constant:8],
+
+            [self.jbSubL.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:pad],
+            [self.jbSubL.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-pad],
+            [self.jbSubL.topAnchor constraintEqualToAnchor:self.jbStatsL.bottomAnchor constant:5],
+            [self.jbSubL.bottomAnchor constraintEqualToAnchor:self.card.bottomAnchor constant:-pad],
+        ]];
+    } @catch (id e) {}
+    return self;
+}
+
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
+    [super refreshCellContentsWithSpecifier:specifier];
+    @try {
+        NSString *title = [specifier propertyForKey:@"jbTitle"];
+        NSString *stats = [specifier propertyForKey:@"jbStats"];
+        NSString *sub   = [specifier propertyForKey:@"jbSub"];
+        self.jbTitleL.text = title.length ? title : @"季伯键盘";
+        self.jbStatsL.text = stats ?: @"";
+        self.jbSubL.text = sub ?: @"";
+    } @catch (id e) {}
+}
+
+@end
+
 
 #pragma mark - 小宠物形象选择
 
@@ -414,6 +531,13 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     return s;
 }
 
+/// 危险操作（清空/重置）：文字标红，跟普通按钮区分开
+- (PSSpecifier *)dangerButtonSpec:(NSString *)name action:(SEL)action {
+    PSSpecifier *s = [self buttonSpec:name action:action];
+    [s setProperty:@YES forKey:@"jbDanger"];
+    return s;
+}
+
 /// 纯跳转行：PSLinkCell 没配 detail 时点不动，所以带 jbRowPush 标记，
 /// 由本控制器的 didSelectRowAtIndexPath 统一处理
 - (PSSpecifier *)pushSpec:(NSString *)name subtitle:(NSString *)sub push:(SEL)sel {
@@ -504,17 +628,33 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
 - (NSArray *)specifiers {
     if (_specifiers) return _specifiers;
     NSMutableArray *specs = [NSMutableArray array];
+    NSMutableArray<NSString *> *sections = [NSMutableArray array];
 
-    // ---------- 1 状态 ----------
-    [specs addObject:[self group:@"季伯键盘"
-        footer:[NSString stringWithFormat:@"%@\n工具条底色自动跟随输入法（系统键盘灰 / 深灰），不用再手动选。",
-                [self statsHeaderText]]]];
+    // ---------- 0 概览卡（不再用一整段文字当标题） ----------
+    [sections addObject:@""];                       // 这一节不画标题，卡片自己就是头
+    PSSpecifier *ov = [PSSpecifier preferenceSpecifierNamed:@"" target:self set:nil get:nil
+                                                       detail:nil cell:PSStaticTextCell edit:nil];
+    [ov setProperty:@"JBOverviewCell" forKey:@"cellClass"];
+    [ov setProperty:@"季伯键盘" forKey:@"jbTitle"];
+    [ov setProperty:[NSString stringWithFormat:@"版本 %@ · 作者 季伯腾", JBVersionString()]
+             forKey:@"jbSub"];
+    [ov setProperty:[self statsHeaderText] forKey:@"jbStats"];
+    [specs addObject:ov];
+
+    // ---------- 1 总开关 ----------
+    [sections addObject:@"总开关"];
+    [specs addObject:[self group:@"总开关" footer:
+        @"关掉后工具条、面板、宠物全部退出，设置保留。改完不用注销，键盘再弹一次就生效。"]];
     [specs addObject:[self switchSpec:@"启用季伯键盘" key:@"enabled" def:YES]];
 
     // ---------- 2 工具条 ----------
-    [specs addObject:[self group:@"工具条"
-        footer:@"「复制 / 粘贴 / 全选」是直接动作，点一下作用于当前输入框；其中「复制」直接复制整框文字。"
-               @"其余按钮点开面板。列表顺序 = 键盘上胶囊顺序，用「按钮顺序」拖动即可调整。"]];
+    [sections addObject:@"工具条"];
+    [specs addObject:[self group:@"工具条" footer:
+        @"「按钮顺序」拖动即改键盘上胶囊的排列次序；列表里的开关决定哪些按钮出现。"
+         "工具条底色自动跟随输入法（系统键盘灰 / 深灰），不用手动选。"]];
+    [specs addObject:[self switchSpec:@"全局生效（App 没挂上时自动用浮层兜底）"
+                                  key:@"featOverlayFallback" def:YES]];
+    [specs addObject:[self switchSpec:@"工具条双排（一排放不下换两排）" key:@"skinTwoRow" def:NO]];
     PSSpecifier *order = [PSSpecifier preferenceSpecifierNamed:@"按钮顺序（拖动调整）" target:self
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     order->action = @selector(openChipOrder);
@@ -523,12 +663,12 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
     edit->action = @selector(openShortcutEditor);
     [specs addObject:edit];
-    [specs addObject:[self switchSpec:@"工具条双排（一排放不下换两排）" key:@"skinTwoRow" def:NO]];
-    // ★ 0.3.46：全局生效率兜底。有些 App 不问系统要 inputAccessoryView（自绘输入框、
-    //   SwiftUI 的 keyboard toolbar、网页输入框），accessory 通道挂不上工具条。
-    //   这一项打开后改用独立浮层窗口贴在键盘顶边，任何 App 都有工具条。
-    [specs addObject:[self switchSpec:@"全局生效（App 没挂上时自动用浮层兜底）"
-                                  key:@"featOverlayFallback" def:YES]];
+
+    // ---------- 3 按钮显示 ----------
+    [sections addObject:@"按钮显示"];
+    [specs addObject:[self group:@"按钮显示" footer:
+        @"「复制 / 粘贴 / 全选」是直接动作，点一下作用于当前输入框（复制＝整框复制）；"
+         "其余按钮点开面板。"]];
     for (NSString *tid in JBSavedChipOrder()) {
         for (NSArray<NSString *> *row in JBChipTable()) {
             if (![row[0] isEqualToString:tid]) continue;
@@ -537,10 +677,10 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
         }
     }
 
-    // ---------- 3 小宠物 ----------
-    [specs addObject:[self group:@"小宠物"
-        footer:@"打字就长经验，连击会蹦一下。今日字数按天记，换 App、重装、换宠物都不会清零。"
-               @"圆角 / 透明度 / 字体 / 间距等外观参数在键盘上点「美化」面板调，边调边看。"]];
+    // ---------- 4 小宠物 ----------
+    [sections addObject:@"小宠物"];
+    [specs addObject:[self group:@"小宠物" footer:
+        @"打字就长经验，连击会蹦一下。今日字数按天记，换 App、重装、换宠物都不会清零。"]];
     [specs addObject:[self switchSpec:@"打字统计小宠物" key:@"featPet" def:YES]];
     [specs addObject:[self switchSpec:@"宠物动作（跳/点头/歪头/眨眼）" key:@"featPetAnim" def:YES]];
     [specs addObject:[self switchSpec:@"宠物技能（连击、升级特效）" key:@"featPetSkill" def:YES]];
@@ -550,9 +690,10 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     pet->action = @selector(openPetPicker);
     [specs addObject:pet];
 
-    // ---------- 4 通知历史 ----------
-    [specs addObject:[self group:@"通知历史"
-        footer:@"通知只存本机，只能记录装上之后来的通知；App 隐藏了预览的只能记到标题。"]];
+    // ---------- 5 通知历史 ----------
+    [sections addObject:@"通知历史"];
+    [specs addObject:[self group:@"通知历史" footer:
+        @"通知只存本机，只能记录装上之后来的通知；App 隐藏了预览的只能记到标题。"]];
     [specs addObject:[self valueSpec:@"保留天数" key:@"notifKeepDays" min:1 max:30 def:7 unit:@" 天" percent:NO]];
     [specs addObject:[self valueSpec:@"最多条数" key:@"notifMaxCount" min:50 max:500 def:200 unit:@" 条" percent:NO]];
     [specs addObject:[self switchSpec:@"敏感内容打码显示" key:@"notifMaskSensitive" def:YES]];
@@ -561,35 +702,96 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     excl->action = @selector(openNotifExcludeEditor);
     [specs addObject:excl];
 
-    // ---------- 5 数据与清理 ----------
-    [specs addObject:[self group:@"数据与清理"
-        footer:[NSString stringWithFormat:
-            @"清理只删对应功能的数据，不动设置与打字统计。\n日志：%@/JiBoKeyboard.log",
-            JBSharedDir()]]];
-    [specs addObject:[self buttonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
-    [specs addObject:[self buttonSpec:@"清空剪贴板历史" action:@selector(clearClipboard)]];
-    [specs addObject:[self buttonSpec:@"清空草稿" action:@selector(clearDrafts)]];
-    [specs addObject:[self buttonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
-    [specs addObject:[self buttonSpec:@"重置打字统计" action:@selector(resetStats)]];
+    // ---------- 6 数据与清理（危险操作统一红色，按「从小到大」排） ----------
+    [sections addObject:@"数据与清理"];
+    [specs addObject:[self group:@"数据与清理" footer:
+        [NSString stringWithFormat:@"清理只删对应功能的数据，不动设置与打字统计。\n日志：%@/JiBoKeyboard.log",
+         JBSharedDir()]]];
+    [specs addObject:[self dangerButtonSpec:@"重置打字统计" action:@selector(resetStats)]];
+    [specs addObject:[self dangerButtonSpec:@"清空草稿" action:@selector(clearDrafts)]];
+    [specs addObject:[self dangerButtonSpec:@"清空验证码记录" action:@selector(clearCodes)]];
+    [specs addObject:[self dangerButtonSpec:@"清空剪贴板历史" action:@selector(clearClipboard)]];
+    [specs addObject:[self dangerButtonSpec:@"清空通知历史" action:@selector(clearNotifications)]];
     [specs addObject:[self switchSpec:@"调试日志（排障用）" key:@"debugLog" def:NO]];
 
-    // ---------- 6 更新内容 ----------
-    [specs addObject:[self group:[NSString stringWithFormat:@"更新内容（当前 %@）", JBVersionString()]
-        footer:@"每次更新后第一次打开本页会弹一次新版说明；想回看历史改动点上面那一行。"]];
+    // ---------- 7 更新内容 ----------
+    [sections addObject:@"更新内容"];
+    [specs addObject:[self group:@"更新内容" footer:
+        @"每次更新后第一次打开本页会弹一次新版说明；想回看历史改动点上面那一行。"]];
     [specs addObject:[self pushSpec:@"查看更新记录" subtitle:nil push:@selector(openChangelog:)]];
     [specs addObject:[self switchSpec:@"更新后弹说明" key:@"updNotice" def:YES]];
 
-    // ---------- 7 关于 ----------
-    [specs addObject:[self group:@"关于与支持"
-        footer:[NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者 / 维护者：季伯腾", JBAuthorRepo]]];
+    // ---------- 8 关于与支持（软件源固定置底） ----------
+    [sections addObject:@"关于与支持"];
+    [specs addObject:[self group:@"关于与支持" footer:
+        [NSString stringWithFormat:@"季伯软件源（所有季伯插件都从这一个源更新）：\n%@\n作者 / 维护者：季伯腾",
+         JBAuthorRepo]]];
     [specs addObject:[self buttonSpec:@"赞助一下（喝杯饮料）" action:@selector(showSponsor)]];
     [specs addObject:[self buttonSpec:[NSString stringWithFormat:@"加入 QQ 群（%ld）", (long)JBQQGroupUin]
                                action:@selector(joinQQGroup)]];
     [specs addObject:[self buttonSpec:@"打开季伯软件源（Sileo / Zebra）"
                                action:@selector(openAuthorRepo)]];
 
+    self.jbSections = sections;
     _specifiers = specs;
     return _specifiers;
+}
+
+#pragma mark - 视觉：分组标题 / 开关着色 / 危险按钮 / 概览卡高度
+
+- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)section {
+    NSString *title = (section >= 0 && section < (NSInteger)self.jbSections.count)
+                        ? self.jbSections[section] : @"";
+    if (!title.length) {   // 概览卡那一节：不画标题，只留一点上边距
+        UIView *blank = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 6)];
+        return blank;
+    }
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 30)];
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(20, 6, tv.bounds.size.width - 40, 20)];
+    l.text = title;
+    l.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    l.textColor = JBTintColor();
+    [box addSubview:l];
+    return box;
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)section {
+    NSString *title = (section >= 0 && section < (NSInteger)self.jbSections.count)
+                        ? self.jbSections[section] : @"";
+    return title.length ? 30.0 : 6.0;
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    PSSpecifier *sp = nil;
+    @try { sp = [self specifierAtIndexPath:ip]; } @catch (id e) {}
+    if (sp && [sp propertyForKey:@"jbTitle"]) return 92.0;
+    @try { return [super tableView:tv heightForRowAtIndexPath:ip]; } @catch (id e) {}
+    return UITableViewAutomaticDimension;
+}
+
+/// 把每个 cell 里的 UISwitch 换成强调色；危险按钮行文字变红。
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell
+                                            forRowAtIndexPath:(NSIndexPath *)ip {
+    @try {
+        PSSpecifier *sp = nil;
+        @try { sp = [self specifierAtIndexPath:ip]; } @catch (id e) {}
+        for (UIView *v in cell.contentView.subviews)
+            if ([v isKindOfClass:[UISwitch class]]) ((UISwitch *)v).onTintColor = JBTintColor();
+        if (sp && [[sp propertyForKey:@"jbDanger"] boolValue]) {
+            if ([cell respondsToSelector:@selector(textLabel)])
+                cell.textLabel.textColor = JBDangerColor();
+        }
+    } @catch (id e) {}
+}
+
+- (void)tableView:(UITableView *)tv willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    @try {
+        UITableViewHeaderFooterView *hv = (UITableViewHeaderFooterView *)view;
+        if ([hv respondsToSelector:@selector(textLabel)]) {
+            hv.textLabel.font = [UIFont systemFontOfSize:12.5];
+            hv.textLabel.textColor = JBSubColor();
+        }
+    } @catch (id e) {}
 }
 
 - (void)viewWillAppear:(BOOL)animated {
