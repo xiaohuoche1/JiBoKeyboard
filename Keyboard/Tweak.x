@@ -532,16 +532,25 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         //   给正在析构的对象赋 weak 会直接触发 libobjc 的 _objc_fatal（SIGABRT），
         //   @try 也接不住，所以必须在赋值之前判断。
         if (!responder) return original;
-        if ([responder isKindOfClass:UIView.class] && ((UIView *)responder).window == nil)
-            return original;
+        BOOL inWindow = YES;
+        if ([responder isKindOfClass:UIView.class]) inWindow = (((UIView *)responder).window != nil);
+        // 同上：只有「已脱离且不是第一响应者」才是真在拆，这时一个 weak 都不建。
+        if (!inWindow && ![responder isFirstResponder]) return original;
         BOOL responderChanged = (self.currentResponder != responder);
-        self.currentResponder = responder;
+        // ★ 0.3.58：weak 赋值本身才是微信红包崩溃的触发点（weak_register_no_lock →
+        //   _objc_fatal）。这个对象都还没进窗口，先别记它，免得踩到析构中的实例；
+        //   工具条照样给它，等它进窗口后 UIKit 会再问一次，那时再记。
+        if (inWindow) self.currentResponder = responder;
         self.visible = YES;
         self.hostMode = NO;
         // ★ 0.3.46：系统来要 accessory 了 —— 标记「这条通道通」，
         //   并收掉兜底浮层，避免两条都挂出现双份工具条。
         self.accessoryRequested = YES;
         [self detachOverlay];
+        // ★ 0.3.58：通道接通这一刻就把浮层窗连同里面残留的工具条一起收干净，
+        //   否则系统挂容器和浮层收窗之间那一拍会出现「两条工具条」。
+        self.overlayWindow.hidden = YES;
+        self.overlayActive = NO;
 
         JBAccessoryContainerView *container =
             objc_getAssociatedObject(responder, kJBContainerKey);
@@ -683,6 +692,15 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         //   不抓的话工具条上的复制/粘贴/上屏全部找不到输入框。
         UIResponder *fr = JBFindFirstResponderAnywhere();
         if (fr && fr.isFirstResponder) self.currentResponder = fr;
+    }
+    if (newSession) {
+        // 0.3.58：每次键盘弹出记一行通道诊断，下次再出现「某个 App 没工具条」
+        // 直接看这行就知道是没注入、accessory 没被要、还是浮层没挂上。
+        JBLogForce(@"键盘通道 app=%@ accessory=%d overlay=%d containerInWindow=%d responder=%@ kbY=%.0f",
+                   NSBundle.mainBundle.bundleIdentifier ?: @"",
+                   self.accessoryRequested, self.overlayActive,
+                   (self.accessoryContainer.window != nil),
+                   NSStringFromClass(self.currentResponder.class), frame.origin.y);
     }
     [self askHelperForPrefs];                      // 向小助手要最新设置（沙盒读不到文件）
     [self syncToolbar];                            // 设置里刚关掉的功能，键盘一弹就消失
@@ -2452,7 +2470,12 @@ static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original)
         if (!responder) return original;
         if ([responder isKindOfClass:UIView.class]) {
             UIView *rv = (UIView *)responder;
-            if (!rv.window && !rv.superview) {
+            // ★ 0.3.58：0.3.57 这里只看「没 window 也没 superview」就放走，
+            //   结果把「刚创建好、还没加进视图层级就已经 becomeFirstResponder」的输入框
+            //   也一起挡了 —— 大量 App（含 SwiftUI/自绘输入框）正是这个时机来问 accessory，
+            //   表现就是「只有微信有工具条，别的 App 全没了」。
+            //   真正在析构的输入框连第一响应者都已经不是了，补上这一条才算「已脱离」。
+            if (!rv.window && !rv.superview && !rv.isFirstResponder) {
                 JBLog(@"accessory skip 已脱离窗口的输入框 %@", NSStringFromClass(rv.class));
                 return original;
             }

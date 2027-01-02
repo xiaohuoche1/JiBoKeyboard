@@ -952,13 +952,19 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.57"; }
+NSString *JBVersionString(void) { return @"0.3.58"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.58", @"items": @[
+                @"修 0.3.57 引入的回归：很多 App 不出工具条。0.3.57 为修微信红包闪退，把「还不在窗口里」的输入框一律拒了，而这些 App 恰恰是那个时机来要 accessory —— 现在只有「已脱离窗口、又不是第一响应者」才算正在拆，工具条恢复正常",
+                @"微信红包 / 转账闪退的防护保留：weak 引用只在输入框真在窗口里时才建立，析构中的实例一个都不碰",
+                @"工具条只留一条：accessory 通道接通那一刻就同步收掉浮层窗口和里面残留的工具条，不再出现两层工具栏",
+                @"新增键盘通道诊断日志：每次键盘弹出记一行（App / accessory 是否被要过 / 是否走浮层 / 容器是否在屏），下次哪个 App 没工具条，看这一行就能定位",
+          ]},
           @{@"ver": @"0.3.57", @"items": @[
                 @"修「微信发红包 / 转账闪退」：崩溃报告抓到的是 objc_storeWeak → weak_register_no_lock → _objc_fatal（SIGABRT），调用链是宿主在拆输入框时又回头问 inputAccessoryView，我们把这个「正在 dealloc 的输入框」存进了 weak 的 currentResponder。现在输入框已经脱离窗口层级就直接原样返回，两层守卫都不再做 weak 赋值",
                 @"新增「工具条高度」：设置 → 按钮显示里可以拖 36~48pt（默认 42），拖动即时生效。系统给 inputAccessoryView 这条栏的高度有上限，超过 48 会被裁，所以先夹在这个区间",
