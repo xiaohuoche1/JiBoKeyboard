@@ -952,13 +952,20 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.55"; }
+NSString *JBVersionString(void) { return @"0.3.56"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.56", @"items": @[
+                @"修「胶囊叠成一坨」（通知压着白块、后面按钮全看不见、横向也滑不动）：真根因是 layoutChips 的防重入锁被永久卡死在 YES ——「没东西可排」的 return 写在 @try 里、解锁语句写在 @try 外，一旦中间返回就再也解不开，之后每次排版都在第一行 return，十几个胶囊全停在初始 x=0。现在判断提到上锁之前，detach/重读设置时把 barScroll 一起清、锁显式复位",
+                @"胶囊宽度按真实字形量（sizeWithAttributes），不再按字数 ×14 一刀切：「通知」两个字和「剪贴板」三个字不会再差不多宽，最小 46pt 兜底",
+                @"宠物打瞌睡的 Zzz 改用 center+bounds 推算位置，不再读 frame —— 宠物动画会给头像加 transform，带缩放时 frame 是包围盒，Zzz 会甩到别处",
+                @"设置页图标改成 iOS 标准三档 29 / 58 / 87（原 1x 用的是 58px，系统按 58pt 撑满整行，比旁边系统插件大一圈）；几何按原图实测比例重采样，4 倍超采样后缩小，29px 那档不糊",
+                @"新增排版自检：排完逐个比对胶囊边界，发现重叠直接写日志「⚠️ 胶囊重叠 …」，以后这类问题看日志一眼定位",
+          ]},
           @{@"ver": @"0.3.55", @"items": @[
                 @"这一版专治「越用越卡、偶尔反复注销」：日志显示小助手的全量推送在三天里执行了 12520 次，每次往 55 个容器各写一遍，累计约 68 万次落盘，同一秒能刷 214 行。手机就是被这份写放大拖死的",
                 @"推送整条链路搬到后台串行队列，SpringBoard 主线程不再做任何一次文件读写；冷却窗口从 0.25 秒改成 5 秒，窗口内的请求合并成一次尾随执行，不再把最终值丢掉",

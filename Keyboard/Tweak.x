@@ -720,6 +720,14 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.panel = nil;
         [self.toolbar removeFromSuperview];
         self.toolbar = nil;
+        // ★ 0.3.56：barScroll / petFace / petLabel 必须一起清。
+        //   以前只清 toolbar，barScroll 还指着旧 scrollView；之后任何一次
+        //   layoutChips 走到 `if (!scroll || !self.toolbar) return` 就提前返回，
+        //   把 chipLayoutBusy 永久卡在 YES，重建后胶囊全叠在 x=0。
+        self.barScroll = nil;
+        self.petFace = nil;
+        self.petLabel = nil;
+        self.chipLayoutBusy = NO;
         [self.chips removeAllObjects];
         [self.badges removeAllObjects];
         [self.accessoryContainer invalidateIntrinsicContentSize];
@@ -751,6 +759,13 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
             if (self.panel) { self.panel.hidden = YES; [self.panel removeFromSuperview]; self.panel = nil; }
             self.panelWindow.hidden = YES;   // 浮层跟着一起收，不然重建后面板会残留在屏幕上
             [self.toolbar removeFromSuperview]; self.toolbar = nil;
+            // ★ 0.3.56：同 detach —— 只清 toolbar 会留下旧 barScroll，
+            //   下一次 layoutChips 提前 return 时把锁卡死在 YES，
+            //   重建出来的工具条一次都不排版，胶囊全叠在 x=0。
+            self.barScroll = nil;
+            self.petFace = nil;
+            self.petLabel = nil;
+            self.chipLayoutBusy = NO;
             [self.chips removeAllObjects];
             [self.badges removeAllObjects];
             self.overlayActive = NO;         // 工具条已销毁，浮层标记要跟着清
@@ -921,6 +936,16 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
 /// 以前间距固定 7pt、胶囊宽 30+字数*14 写死，想要宽一点/密一点只能改代码。
 - (void)layoutChips {
     if (self.chipLayoutBusy) return;
+    // ★★★★★ 0.3.56：置位之前先把「没东西可排」判掉。
+    //   以前这两行写在置位之后，一旦 toolbar/barScroll 为 nil（reloadPrefs
+    //   刚把 toolbar 置 nil、syncToolbar 重建到一半、浮层搬家途中），
+    //   @try 里的 return 直接跳过了末尾的 self.chipLayoutBusy = NO，
+    //   于是这个锁永远卡在 YES —— 之后每一次 layoutChips 都在第一行就 return，
+    //   **所有胶囊永远停在 buildToolbar 给的初始 x=0**，十几个白胶囊叠成一坨，
+    //   看上去就是截图里「通知」压着一团白块、后面的按钮全看不见。
+    //   这是 0.3.53/0.3.54 反复「叠起来」的真正根因，那两次都在改占位判断，
+    //   其实压根没排过版。
+    if (!self.barScroll || !self.toolbar) return;
     self.chipLayoutBusy = YES;
     @try {
         UIScrollView *scroll = self.barScroll;
@@ -970,7 +995,11 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
             UIButton *chip = self.chips[tid];
             if (!chip) continue;
             NSString *name = chip.currentTitle ?: tab[@"name"];
-            CGFloat w = pad + name.length * 14.0;
+            // ★ 0.3.56：宽度按真实字形量，不再 name.length*14 一刀切。
+            //   中文 12.5pt 实际约 12.5pt 宽，按 14 算偏宽；英文/数字更窄。
+            //   以前「通知」只有两个字却和四个字的胶囊差不多宽，排出来很松。
+            CGFloat tw = [name sizeWithAttributes:@{NSFontAttributeName: chip.titleLabel.font}].width;
+            CGFloat w = MAX(46.0, tw + pad);
             // 双排：第一排摆满就换第二排（宠物只占第一排左侧）
             // 单排：排不下就继续往右排，靠横向滑动看后面的按钮
             chip.frame = CGRectMake(x, rowY, w, 28);
@@ -982,9 +1011,13 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         scroll.contentSize = CGSizeMake(MAX(x, rowStartX) + 4, barH);
         (void)rowStartX;
         // Zzz 跟着宠物头像走（同一坐标系），不用创建时的旧坐标
+        // ★ 0.3.56：Zzz 改用 petFace 的 center 推算，不读 frame。
+        //   宠物动画会给 petFace 设 transform，带非单位矩阵时 frame 是
+        //   「包围盒」而不是真实位置，读出来会把 Zzz 甩到别处。
         if (self.petZzz.superview == scroll && self.petFace.superview == scroll) {
-            CGRect pf = self.petFace.frame;
-            self.petZzz.frame = CGRectMake(CGRectGetMaxX(pf) - 8, 2, 26, 14);
+            CGPoint c = self.petFace.center;
+            CGFloat half = self.petFace.bounds.size.width / 2.0;
+            self.petZzz.frame = CGRectMake(c.x + half - 8, 2, 26, 14);
         }
 
         self.barRows = 1;
@@ -1005,8 +1038,23 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
             }
         }
         scroll.showsVerticalScrollIndicator = NO;
-        JBLog(@"layoutChips 单排 barH=%.0f chips宽=%.0f 可用宽=%.0f",
-              self.toolbar.frame.size.height, x, avail);
+        // ★ 0.3.56：排完自检一遍。任何一个胶囊的左边界小于上一个的右边界，
+        //   说明排版又出问题了 —— 直接写进日志，不用等用户截图。
+        CGFloat prevRight = -1;
+        NSString *overlap = nil;
+        for (NSDictionary *tab in JBOrderedTabs()) {
+            UIButton *c = self.chips[tab[@"id"]];
+            if (!c) continue;
+            if (prevRight >= 0 && c.frame.origin.x < prevRight - 0.5) {
+                overlap = [NSString stringWithFormat:@"%@ x=%.1f < prev右=%.1f",
+                           tab[@"id"], c.frame.origin.x, prevRight];
+                break;
+            }
+            prevRight = CGRectGetMaxX(c.frame);
+        }
+        if (overlap) JBLogForce(@"⚠️ 胶囊重叠 %@（这条出现就是排版没跑）", overlap);
+        JBLog(@"layoutChips 单排 barH=%.0f chips宽=%.0f 可用宽=%.0f 胶囊=%lu",
+              self.toolbar.frame.size.height, x, avail, (unsigned long)self.chips.count);
     } @catch (id e) { JBLog(@"layoutChips 异常: %@", e); }
     self.chipLayoutBusy = NO;
 }
