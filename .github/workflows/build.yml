@@ -17,6 +17,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # ★ 0.3.56：图标不再从仓库里读二进制，改成每次构建现场生成。
+      #   原因：GitHub 的 contents API 把 PNG 当文本写进去会双重编码，
+      #   仓库里那份 icon.png 实际是 base64 文本、根本打不开。
+      #   mkicon.py 只依赖 Pillow，按 29/58/87 三档现画，二进制永远是对的。
+      - name: Regenerate settings icon (29/58/87)
+        run: |
+          python3 -m pip install --quiet Pillow
+          python3 tools/mkicon.py Prefs/Resources
+          python3 - <<'PY'
+          import struct
+          for f, want in [('icon.png', 29), ('icon@2x.png', 58), ('icon@3x.png', 87)]:
+              p = 'Prefs/Resources/' + f
+              b = open(p, 'rb').read()
+              assert b[:8] == b'\x89PNG\r\n\x1a\n', f'{p} 不是 PNG'
+              w, h = struct.unpack('>II', b[16:24])
+              ok = (w, h) == (want, want)
+              print(f'{p}: {w}x{h} {"OK" if ok else "尺寸错，应为 " + str(want)}')
+              assert ok
+          PY
+
       - name: Install Theos (roothide fork)
         run: |
           brew install ldid dpkg
@@ -61,6 +81,22 @@ jobs:
                 *arm64e*) ;;
                 *) echo "::error::$bin 缺少 arm64e 切片"; fail=1 ;;
               esac
+            done
+            # 图标必须真的进了包，而且是合法 PNG
+            for ic in icon.png icon@2x.png icon@3x.png; do
+              found=$(find /tmp/debx -name "$ic" | head -1)
+              if [ -z "$found" ]; then
+                echo "::error::$deb 里没有 $ic"
+                fail=1
+                continue
+              fi
+              python3 -c "
+import struct,sys
+b=open('$found','rb').read()
+assert b[:8]==b'\x89PNG\r\n\x1a\n', '不是 PNG: $found'
+w,h=struct.unpack('>II', b[16:24])
+print('$ic ->', w, 'x', h)
+"
             done
           done
           exit $fail
