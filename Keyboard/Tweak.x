@@ -528,6 +528,12 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 - (UIView *)accessoryViewForResponder:(UIResponder *)responder original:(UIView *)original {
     @try {
+        // ★ 0.3.57：这一层再挡一次。currentResponder / lastLoggedResponder 都是 weak 属性，
+        //   给正在析构的对象赋 weak 会直接触发 libobjc 的 _objc_fatal（SIGABRT），
+        //   @try 也接不住，所以必须在赋值之前判断。
+        if (!responder) return original;
+        if ([responder isKindOfClass:UIView.class] && ((UIView *)responder).window == nil)
+            return original;
         BOOL responderChanged = (self.currentResponder != responder);
         self.currentResponder = responder;
         self.visible = YES;
@@ -1583,6 +1589,24 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         // 键盘 frame 不是相对整屏时（部分 App 用了自定义容器）按屏幕底部兜底
         if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
         CGFloat barY = kbY - h;                  // 工具条顶部（屏幕坐标）
+        // ★ 0.3.57：浮层模式下以前无条件贴在键盘顶边，宿主自己还有一条输入栏
+        //   （闲鱼那种「输入框 + 发送」一条）时就被整条盖住 —— 截图里输入栏被灰条压掉的元凶。
+        //   这里按第一响应者的窗口坐标找输入栏上沿，工具条改贴到它上面。
+        @try {
+            UIResponder *r = self.currentResponder;
+            if (r && [r isKindOfClass:UIView.class] && ((UIView *)r).window) {
+                UIView *rv = (UIView *)r;
+                CGRect rr = [rv convertRect:rv.bounds toView:nil];   // 转成窗口坐标
+                // 只认「在键盘上方、又没跑到屏幕上半屏」的那种输入栏
+                // 必须「紧贴键盘上方」（输入栏一般在键盘上沿 130pt 内），
+                // 网页里跑到半屏的输入框不算，否则工具条会被甩到页面中间
+                CGFloat gap = kbY - CGRectGetMaxY(rr);
+                if (rr.origin.y > 44.0 + h && gap >= 0.0 && gap <= 130.0) {
+                    CGFloat up = rr.origin.y - h - 2.0;
+                    if (up < barY) barY = MAX(44.0, up);
+                }
+            }
+        } @catch (id e) {}
         if (barY < 44) barY = 44;                // 别顶到刘海/状态栏
         // ★ 窗口严格等于工具条那一块，不多占一像素。
         //   窗口越大越容易和「面板浮层」重叠：面板底边就在工具条上方 10pt，
@@ -2412,6 +2436,21 @@ static BOOL JBShouldRunInProcess(void) {
 
 static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original) {
     @try {
+        // ★ 0.3.57：这条判断是微信发红包/转账闪退的根治。
+        //   真机崩溃报告（WeChat 8.0.72, 0.3.56 arm64e）主线程栈：
+        //     objc_storeWeak → weak_register_no_lock → _objc_fatal
+        //   调用链是 UIKit/微信在拆一个输入框时又回头问它的 inputAccessoryView，
+        //   我们的 hook 拿着「正在 dealloc 的 field」去建 weak 引用（currentResponder），
+        //   libobjc 判定非法直接 abort。输入框已经脱离窗口层级时本来也不需要工具条，
+        //   这里直接原样还回去，连 weak 都不碰。
+        if (!responder) return original;
+        if ([responder isKindOfClass:UIView.class]) {
+            UIView *rv = (UIView *)responder;
+            if (!rv.window && !rv.superview) {
+                JBLog(@"accessory skip 已脱离窗口的输入框 %@", NSStringFromClass(rv.class));
+                return original;
+            }
+        }
         // 每个进程只写一次：证明 hook 真的被系统调到了（还是没注入/没触发）
         static BOOL loggedFirstHook = NO;
         if (!loggedFirstHook) {
