@@ -952,24 +952,13 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.58"; }
+NSString *JBVersionString(void) { return @"0.3.56"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
-          @{@"ver": @"0.3.58", @"items": @[
-                @"修 0.3.57 引入的回归：很多 App 不出工具条。0.3.57 为修微信红包闪退，把「还不在窗口里」的输入框一律拒了，而这些 App 恰恰是那个时机来要 accessory —— 现在只有「已脱离窗口、又不是第一响应者」才算正在拆，工具条恢复正常",
-                @"微信红包 / 转账闪退的防护保留：weak 引用只在输入框真在窗口里时才建立，析构中的实例一个都不碰",
-                @"工具条只留一条：accessory 通道接通那一刻就同步收掉浮层窗口和里面残留的工具条，不再出现两层工具栏",
-                @"新增键盘通道诊断日志：每次键盘弹出记一行（App / accessory 是否被要过 / 是否走浮层 / 容器是否在屏），下次哪个 App 没工具条，看这一行就能定位",
-          ]},
-          @{@"ver": @"0.3.57", @"items": @[
-                @"修「微信发红包 / 转账闪退」：崩溃报告抓到的是 objc_storeWeak → weak_register_no_lock → _objc_fatal（SIGABRT），调用链是宿主在拆输入框时又回头问 inputAccessoryView，我们把这个「正在 dealloc 的输入框」存进了 weak 的 currentResponder。现在输入框已经脱离窗口层级就直接原样返回，两层守卫都不再做 weak 赋值",
-                @"新增「工具条高度」：设置 → 按钮显示里可以拖 36~48pt（默认 42），拖动即时生效。系统给 inputAccessoryView 这条栏的高度有上限，超过 48 会被裁，所以先夹在这个区间",
-                @"修浮层模式挡住宿主自己的输入栏（闲鱼那种「输入框 + 发送」一条）：以前浮层无条件贴在键盘顶边、整条压在输入栏上。现在按第一响应者的窗口坐标找输入栏上沿，工具条改贴在它上面（只认紧贴键盘 130pt 内的输入栏，网页里跑到半屏的输入框不参与）",
-          ]},
           @{@"ver": @"0.3.56", @"items": @[
                 @"修「胶囊叠成一坨」（通知压着白块、后面按钮全看不见、横向也滑不动）：真根因是 layoutChips 的防重入锁被永久卡死在 YES ——「没东西可排」的 return 写在 @try 里、解锁语句写在 @try 外，一旦中间返回就再也解不开，之后每次排版都在第一行 return，十几个胶囊全停在初始 x=0。现在判断提到上锁之前，detach/重读设置时把 barScroll 一起清、锁显式复位",
                 @"胶囊宽度按真实字形量（sizeWithAttributes），不再按字数 ×14 一刀切：「通知」两个字和「剪贴板」三个字不会再差不多宽，最小 46pt 兜底",

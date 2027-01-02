@@ -15,7 +15,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.3.55</string>
 	<key>CFBundleVersion</key>
-	<string>58</string>
+	<string>56</string>
 	<key>NSPrincipalClass</key>
 	<string>JiBoKeyboardRootController</string>
 </dict>

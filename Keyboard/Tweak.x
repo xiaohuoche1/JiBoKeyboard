@@ -528,29 +528,14 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 - (UIView *)accessoryViewForResponder:(UIResponder *)responder original:(UIView *)original {
     @try {
-        // ★ 0.3.57：这一层再挡一次。currentResponder / lastLoggedResponder 都是 weak 属性，
-        //   给正在析构的对象赋 weak 会直接触发 libobjc 的 _objc_fatal（SIGABRT），
-        //   @try 也接不住，所以必须在赋值之前判断。
-        if (!responder) return original;
-        BOOL inWindow = YES;
-        if ([responder isKindOfClass:UIView.class]) inWindow = (((UIView *)responder).window != nil);
-        // 同上：只有「已脱离且不是第一响应者」才是真在拆，这时一个 weak 都不建。
-        if (!inWindow && ![responder isFirstResponder]) return original;
         BOOL responderChanged = (self.currentResponder != responder);
-        // ★ 0.3.58：weak 赋值本身才是微信红包崩溃的触发点（weak_register_no_lock →
-        //   _objc_fatal）。这个对象都还没进窗口，先别记它，免得踩到析构中的实例；
-        //   工具条照样给它，等它进窗口后 UIKit 会再问一次，那时再记。
-        if (inWindow) self.currentResponder = responder;
+        self.currentResponder = responder;
         self.visible = YES;
         self.hostMode = NO;
         // ★ 0.3.46：系统来要 accessory 了 —— 标记「这条通道通」，
         //   并收掉兜底浮层，避免两条都挂出现双份工具条。
         self.accessoryRequested = YES;
         [self detachOverlay];
-        // ★ 0.3.58：通道接通这一刻就把浮层窗连同里面残留的工具条一起收干净，
-        //   否则系统挂容器和浮层收窗之间那一拍会出现「两条工具条」。
-        self.overlayWindow.hidden = YES;
-        self.overlayActive = NO;
 
         JBAccessoryContainerView *container =
             objc_getAssociatedObject(responder, kJBContainerKey);
@@ -692,15 +677,6 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         //   不抓的话工具条上的复制/粘贴/上屏全部找不到输入框。
         UIResponder *fr = JBFindFirstResponderAnywhere();
         if (fr && fr.isFirstResponder) self.currentResponder = fr;
-    }
-    if (newSession) {
-        // 0.3.58：每次键盘弹出记一行通道诊断，下次再出现「某个 App 没工具条」
-        // 直接看这行就知道是没注入、accessory 没被要、还是浮层没挂上。
-        JBLogForce(@"键盘通道 app=%@ accessory=%d overlay=%d containerInWindow=%d responder=%@ kbY=%.0f",
-                   NSBundle.mainBundle.bundleIdentifier ?: @"",
-                   self.accessoryRequested, self.overlayActive,
-                   (self.accessoryContainer.window != nil),
-                   NSStringFromClass(self.currentResponder.class), frame.origin.y);
     }
     [self askHelperForPrefs];                      // 向小助手要最新设置（沙盒读不到文件）
     [self syncToolbar];                            // 设置里刚关掉的功能，键盘一弹就消失
@@ -953,13 +929,7 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
     //   真机上无论怎么算高度，承载工具条的那条输入栏都是系统给的固定高度，
     //   第二排必被裁在栏外（试过按实际排数反推高度、同步浮层窗口高度都没用）。
     //   现在恒为单排，按钮排不下就横向滑动，行为确定、不会再有半截内容。
-    // ★ 0.3.57：高度可调（设置 → 按钮显示 → 工具条高度，36~48）。
-    //   系统给 inputAccessoryView 的栏高有上限，超过 48 就会被裁，所以这里先夹住；
-    //   浮层模式下没有这个限制，但为了两通道观感一致，也沿用同一个值。
-    CGFloat h = JBDoublePref(@"toolbarHeight", kToolbarH);
-    if (h < 36.0) h = 36.0;
-    if (h > 48.0) h = 48.0;
-    return h;
+    return kToolbarH;
 }
 
 /// 工具条上的按钮（宠物 + 胶囊）按「按钮间距」「胶囊宽度」重新排一遍。
@@ -1613,24 +1583,6 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         // 键盘 frame 不是相对整屏时（部分 App 用了自定义容器）按屏幕底部兜底
         if (kbY <= 0 || kbY >= scrH) kbY = scrH - 291;
         CGFloat barY = kbY - h;                  // 工具条顶部（屏幕坐标）
-        // ★ 0.3.57：浮层模式下以前无条件贴在键盘顶边，宿主自己还有一条输入栏
-        //   （闲鱼那种「输入框 + 发送」一条）时就被整条盖住 —— 截图里输入栏被灰条压掉的元凶。
-        //   这里按第一响应者的窗口坐标找输入栏上沿，工具条改贴到它上面。
-        @try {
-            UIResponder *r = self.currentResponder;
-            if (r && [r isKindOfClass:UIView.class] && ((UIView *)r).window) {
-                UIView *rv = (UIView *)r;
-                CGRect rr = [rv convertRect:rv.bounds toView:nil];   // 转成窗口坐标
-                // 只认「在键盘上方、又没跑到屏幕上半屏」的那种输入栏
-                // 必须「紧贴键盘上方」（输入栏一般在键盘上沿 130pt 内），
-                // 网页里跑到半屏的输入框不算，否则工具条会被甩到页面中间
-                CGFloat gap = kbY - CGRectGetMaxY(rr);
-                if (rr.origin.y > 44.0 + h && gap >= 0.0 && gap <= 130.0) {
-                    CGFloat up = rr.origin.y - h - 2.0;
-                    if (up < barY) barY = MAX(44.0, up);
-                }
-            }
-        } @catch (id e) {}
         if (barY < 44) barY = 44;                // 别顶到刘海/状态栏
         // ★ 窗口严格等于工具条那一块，不多占一像素。
         //   窗口越大越容易和「面板浮层」重叠：面板底边就在工具条上方 10pt，
@@ -2460,26 +2412,6 @@ static BOOL JBShouldRunInProcess(void) {
 
 static UIView *JBAccessoryForResponder(UIResponder *responder, UIView *original) {
     @try {
-        // ★ 0.3.57：这条判断是微信发红包/转账闪退的根治。
-        //   真机崩溃报告（WeChat 8.0.72, 0.3.56 arm64e）主线程栈：
-        //     objc_storeWeak → weak_register_no_lock → _objc_fatal
-        //   调用链是 UIKit/微信在拆一个输入框时又回头问它的 inputAccessoryView，
-        //   我们的 hook 拿着「正在 dealloc 的 field」去建 weak 引用（currentResponder），
-        //   libobjc 判定非法直接 abort。输入框已经脱离窗口层级时本来也不需要工具条，
-        //   这里直接原样还回去，连 weak 都不碰。
-        if (!responder) return original;
-        if ([responder isKindOfClass:UIView.class]) {
-            UIView *rv = (UIView *)responder;
-            // ★ 0.3.58：0.3.57 这里只看「没 window 也没 superview」就放走，
-            //   结果把「刚创建好、还没加进视图层级就已经 becomeFirstResponder」的输入框
-            //   也一起挡了 —— 大量 App（含 SwiftUI/自绘输入框）正是这个时机来问 accessory，
-            //   表现就是「只有微信有工具条，别的 App 全没了」。
-            //   真正在析构的输入框连第一响应者都已经不是了，补上这一条才算「已脱离」。
-            if (!rv.window && !rv.superview && !rv.isFirstResponder) {
-                JBLog(@"accessory skip 已脱离窗口的输入框 %@", NSStringFromClass(rv.class));
-                return original;
-            }
-        }
         // 每个进程只写一次：证明 hook 真的被系统调到了（还是没注入/没触发）
         static BOOL loggedFirstHook = NO;
         if (!loggedFirstHook) {

@@ -563,7 +563,7 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
     [sections addObject:@"按钮显示"];
     [specs addObject:[self group:@"按钮显示" footer:
         @"「复制 / 粘贴 / 全选」是直接动作，点一下作用于当前输入框（复制＝整框复制）；"
-         "其余按钮点开面板。工具条高度 36~48pt：系统给这条输入栏的高度有上限，超过 48 会被裁切。"]];
+         "其余按钮点开面板。"]];
     for (NSString *tid in JBSavedChipOrder()) {
         for (NSArray<NSString *> *row in JBChipTable()) {
             if (![row[0] isEqualToString:tid]) continue;
@@ -571,9 +571,6 @@ static NSArray<NSString *> *JBSavedChipOrder(void) {
             break;
         }
     }
-
-    [specs addObject:[self valueSpec:@"工具条高度" key:@"toolbarHeight"
-                                 min:36 max:48 def:42 unit:@" pt" percent:NO]];
 
     // ---------- 4 小宠物 ----------
     [sections addObject:@"小宠物"];
