@@ -23,9 +23,16 @@ jobs:
       #   tools/mkicon.py 只依赖 Pillow，按 29/58/87 三档现画。
       - name: Regenerate settings icon (29/58/87)
         run: |
-          python3 -m pip install --quiet Pillow
-          python3 tools/mkicon.py Prefs/Resources
-          python3 tools/checkicon.py Prefs/Resources
+          # 托管 macOS 的 python3 是 Homebrew 装的，PEP 668 会拒绝全局 pip install
+          # （externally-managed-environment）。优先建虚拟环境，实在不行再降级到 --break-system-packages。
+          python3 -m venv .iconvenv && . .iconvenv/bin/activate \
+            && python -m pip install --quiet --upgrade pip Pillow \
+            || python3 -m pip install --quiet --break-system-packages Pillow
+          . .iconvenv/bin/activate 2>/dev/null || true
+          PY=$(command -v python || command -v python3)
+          echo "ICON_PY=$PY" >> $GITHUB_ENV
+          "$PY" tools/mkicon.py Prefs/Resources
+          "$PY" tools/checkicon.py Prefs/Resources
 
       - name: Install Theos (roothide fork)
         run: |
@@ -76,7 +83,7 @@ jobs:
               echo "::error::$deb 里没有 JiBoKeyboardPrefs.bundle"
               fail=1
             else
-              python3 tools/checkicon.py "$icodir" || fail=1
+              "${ICON_PY:-python3}" tools/checkicon.py "$icodir" || fail=1
             fi
           done
           exit $fail
