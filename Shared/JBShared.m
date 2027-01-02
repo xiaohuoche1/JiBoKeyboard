@@ -351,7 +351,14 @@ static BOOL JBWriteJSONToDir(NSString *dir, NSString *name, id obj) {
 static BOOL JBWritePlistToDir(NSString *dir, NSString *name, id obj) {
     if (!dir.length || !name.length || !obj) return NO;
     @try {
-        return [obj writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES];
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        // ★ 0.3.55：同样先比内容，一样就别写（prefs.json 走的是这条路）
+        NSData *fresh = [NSPropertyListSerialization dataWithPropertyList:obj
+                                                                   format:NSPropertyListXMLFormat_v1_0
+                                                                  options:0 error:nil];
+        NSData *old = [NSData dataWithContentsOfFile:path];
+        if (fresh && old && [old isEqualToData:fresh]) return YES;
+        return [obj writeToFile:path atomically:YES];
     } @catch (id e) { return NO; }
 }
 
@@ -360,7 +367,13 @@ BOOL JBWriteJSONFileToDir(NSString *dir, NSString *name, id obj) {
     @try {
         NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
         if (!data) return NO;
-        return [data writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES];
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        // ★ 0.3.55：内容没变就不落盘。
+        //   全量推送会把同一份 JSON 往 55 个容器反复写，实测日志里同一秒能刷 214 行、
+        //   累计 68 万次写 —— 这是整机卡顿和 SpringBoard 被看门狗打死的直接原因。
+        NSData *old = [NSData dataWithContentsOfFile:path];
+        if (old && [old isEqualToData:data]) return YES;
+        return [data writeToFile:path atomically:YES];
     } @catch (id e) { return NO; }
 }
 
@@ -939,13 +952,20 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.54"; }
+NSString *JBVersionString(void) { return @"0.3.55"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.55", @"items": @[
+                @"这一版专治「越用越卡、偶尔反复注销」：日志显示小助手的全量推送在三天里执行了 12520 次，每次往 55 个容器各写一遍，累计约 68 万次落盘，同一秒能刷 214 行。手机就是被这份写放大拖死的",
+                @"推送整条链路搬到后台串行队列，SpringBoard 主线程不再做任何一次文件读写；冷却窗口从 0.25 秒改成 5 秒，窗口内的请求合并成一次尾随执行，不再把最终值丢掉",
+                @"所有 JSON/快照写入前先比内容，跟磁盘上那份一样就直接跳过，不再无意义重写（statistics 每次只差几个字的场景省掉绝大部分写）",
+                @"启动期那两次重活都挪走了：启动补齐从 2 秒延到 8 秒、且不再在主线程；ctor 里枚举几百个容器的统计行改成后台 12 秒后再做。启动窗口不再有阻塞，避免被看门狗打死导致反复注销",
+                @"推送日志降噪：默认不再每次 force 写一行，只在开调试日志时记录（这份日志本身也在拖慢 SpringBoard）",
+          ]},
           @{@"ver": @"0.3.54", @"items": @[
                 @"修「宠物字数被快捷胶囊压住、只露一小片」：排布时拿「字数标签有没有字」判断要不要给宠物字区留位，可搭工具条时是先排胶囊、下一轮才填字，第一次排字是空的 → 没留位，等字填上来正好被胶囊盖住。现在只看宠物区在不在，跟有没有字无关",
                 @"字数标签文字长度变化（从空到有、或连击文案切换）时补排一次，宠物字区和胶囊的位置永远同步",

@@ -475,28 +475,40 @@ static void JBPushSharedToAll(void) {
 }
 
 static NSTimeInterval gLastPush = 0;
-static BOOL gPushQueued = NO;
+static BOOL gPushPending = NO;
+static dispatch_queue_t gPushQueue = NULL;
 
 static void JBDoFullPushNow(NSString *reason);
 
-// ★ 0.3.17 修正：原来的 0.25 秒防抖是「直接丢弃」。
-//   设置页拖滑块会连发十几次通知，最后一次（也就是最终值）很可能正好被丢，
-//   结果就是「拖完一松手，别的 App 还是旧值」。
-//   现在改成合并：冷却期内的请求不丢，攒成一次延后执行。
+// ★ 0.3.55：整条推送链路改到自己的串行队列上，SpringBoard 主线程一次文件读写都不做。
+//   真机日志（两份、跨 3 天）里「同步推送」被调了 12520 次，每次往 55 个容器各写一遍，
+//   累计约 68 万次落盘，同一秒能刷 214 行日志 —— 这就是整机卡、以及 SpringBoard
+//   在启动窗口里做这份重活被看门狗打死、反复注销的根因。
+//   现在：① 不在主线程；② 冷却期从 0.25 秒拉到 5 秒，期间的请求合并成一次尾随执行。
 static void JBDoFullPush(NSString *reason) {
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (now - gLastPush < 0.25) {
-        if (!gPushQueued) {
-            gPushQueued = YES;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                gPushQueued = NO;
-                JBDoFullPushNow(@"合并延迟");
-            });
-        }
-        return;
-    }
-    JBDoFullPushNow(reason);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gPushQueue = dispatch_queue_create("com.jibo.jibokeyboard.push", DISPATCH_QUEUE_SERIAL);
+    });
+    NSString *r = [reason copy] ?: @"?";
+    dispatch_async(gPushQueue, ^{
+        @try {
+            NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+            NSTimeInterval wait = 5.0 - (now - gLastPush);
+            if (wait > 0) {
+                if (!gPushPending) {
+                    gPushPending = YES;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
+                                   gPushQueue, ^{
+                        gPushPending = NO;
+                        JBDoFullPushNow(@"合并延迟");
+                    });
+                }
+                return;
+            }
+            JBDoFullPushNow(r);
+        } @catch (id e) {}
+    });
 }
 
 static void JBDoFullPushNow(NSString *reason) {
@@ -512,9 +524,11 @@ static void JBDoFullPushNow(NSString *reason) {
             (__bridge CFStringRef)JBSharedPushedNotif, NULL, NULL, YES);
         NSDictionary *chk = JBReadGlobalPrefsDomain();
         BOOL gOK = (chk.count > 0 && chk[@"__v"]);
-        JBLogForce(@"同步推送(%@) 全局层=%@ 已灌入 %ld 处 v=%@",
-                   reason ?: @"?", gOK ? @"OK" : @"失败",
-                   (long)n, gOK ? (chk[@"__v"] ?: @"?") : @"无");
+        // 日志降噪：推送本身不再每次 force 写一行，只在调试日志开着时写
+        if (JBBoolPref(@"debugLog", NO))
+            JBLogForce(@"同步推送(%@) 全局层=%@ 已灌入 %ld 处 v=%@",
+                       reason ?: @"?", gOK ? @"OK" : @"失败",
+                       (long)n, gOK ? (chk[@"__v"] ?: @"?") : @"无");
     } @catch (id e) {
         JBLogForce(@"同步推送异常: %@", e);
     }
@@ -652,8 +666,9 @@ static void JBHelperSyncStart(void) {
         //   直接 [NSTimer scheduledTimer...] 挂到当前（可能是非主）runloop，
         //   可能永远不触发。必须显式丢到主队列，等 runloop 跑起来再装定时器。
         dispatch_async(dispatch_get_main_queue(), ^{
-            // 启动补齐（延迟 2 秒，等小助手自身初始化完）
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+            // 启动补齐（0.3.55：2 秒 → 8 秒。启动窗口里做全容器推送，
+            // 很容易超看门狗时限被系统杀掉，表现就是开机/注销后反复注销）
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 JBDoFullPush(@"启动补齐");
                 // ★ 0.3.40：补扫本机 App，补齐 ElleKit 注入名单（新装 App 也能有工具条）
@@ -693,9 +708,7 @@ static void JBHelperSyncStart(void) {
                         double ov = [own[@"__v"] respondsToSelector:@selector(doubleValue)]
                                   ? [own[@"__v"] doubleValue] : -1;
                         if (gv >= 0 && ov >= 0 && gv != ov) {
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                JBDoFullPush(@"定时对账");
-                            });
+                            JBDoFullPush(@"定时对账");
                         }
                     } @catch (id e) {}
                 });
@@ -712,7 +725,15 @@ static void JBHelperSyncStart(void) {
 %ctor {
     JBHelperServeStart();
     JBHelperSyncStart();
-    JBLogForce(@"同步引擎启动 容器数=%lu", (unsigned long)JBAllAppDirs().count);
+    // ★ 0.3.55：这行以前在 SpringBoard 启动路径上同步枚举几百个容器目录（再逐个 stat），
+    //   正好落在看门狗最严的启动窗口里 —— 慢一点就被杀，杀完重启又慢，就成了「无限注销」。
+    //   现在挪到后台队列，12 秒后再数，只写日志用。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12.0 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @try {
+            JBLogForce(@"同步引擎启动 容器数=%lu", (unsigned long)JBAllAppDirs().count);
+        } @catch (id e) {}
+    });
     @autoreleasepool {
         @try {
             JBLogForce(@"季伯键盘小助手加载 process=%@ sharedDir=%@ BBServer=%@",
