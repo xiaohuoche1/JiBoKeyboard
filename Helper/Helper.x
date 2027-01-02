@@ -336,6 +336,12 @@ static NSString *const JBCtrBase = @"/var/mobile/Containers/Data/Application";
 
 /// 扫出所有存在 JiBoKeyboard 目录的 App 数据容器
 static NSArray<NSString *> *JBAllAppDirs(void) {
+    // ★ 0.3.52：容器枚举要列几百个 UUID、再逐个 fileExists，是 SpringBoard 里的重活。
+    //   以前每 8 秒扫一遍（还带读日志），整机跟着发卡。现在结果缓存 30 秒。
+    static NSArray<NSString *> *sCache = nil;
+    static NSTimeInterval sCacheAt = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (sCache && now - sCacheAt < 30.0) return sCache;
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *uuidList = [fm contentsOfDirectoryAtPath:JBCtrBase error:nil];
@@ -345,6 +351,8 @@ static NSArray<NSString *> *JBAllAppDirs(void) {
         BOOL isDir = NO;
         if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [out addObject:dir];
     }
+    sCache = out;
+    sCacheAt = now;
     return out;
 }
 
@@ -408,6 +416,9 @@ static NSInteger JBPushPrefsToAll(void) {
 // 小助手跑在 SpringBoard（有权限），每轮对账时把各容器的日志并回主日志。
 static void JBMergeAppLogs(void) {
     @try {
+        // ★ 0.3.52：只在开了调试日志时才搬。默认关着的时候，
+        //   各 App 容器里压根没有日志文件，这一趟纯属白扫几百个目录。
+        if (!JBBoolPref(@"debugLog", NO)) return;
         NSFileManager *fm = NSFileManager.defaultManager;
         NSString *mainPath = JBSharedPath(@"JiBoKeyboard.log");
         NSArray *dirs = JBAllAppDirs();
@@ -664,29 +675,27 @@ static void JBHelperSyncStart(void) {
                 DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
             if (timer) {
+                // ★ 0.3.52：8 秒 → 45 秒。这个定时器只是「兜底对账」，
+                //   真正的同步是变更通知驱动的；8 秒一轮全容器扫描把 SpringBoard 拖垮了。
                 dispatch_source_set_timer(timer,
-                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
-                    (uint64_t)(8.0 * NSEC_PER_SEC),
-                    (uint64_t)(1.0 * NSEC_PER_SEC));
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)),
+                    (uint64_t)(45.0 * NSEC_PER_SEC),
+                    (uint64_t)(5.0 * NSEC_PER_SEC));
                 dispatch_source_set_event_handler(timer, ^{
                     @try { JBMergeAppLogs(); } @catch (id e) {}
+                    // 轻量对账：只比「全局层」与「自己容器那份」两个文件，
+                    // 不再遍历所有 App 容器（那是 0.3.52 之前整机卡顿的元凶）。
                     @try {
-                        NSDictionary *best = JBNewestPrefsAcross();
-                        if (!best.count) return;
-                        id bv = best[@"__v"];
-                        if (!bv) return;
-                        double bestV = [bv doubleValue];
-                        for (NSString *dir in JBAllSyncDirs()) {
-                            NSDictionary *d = JBReadJSONFileInDir(dir, @"prefs.json");
-                            id dv = d[@"__v"];
-                            double v = [dv respondsToSelector:@selector(doubleValue)]
-                                     ? [dv doubleValue] : -1;
-                            if (v != bestV) {
-                                dispatch_async(dispatch_get_main_queue(), ^{
-                                    JBDoFullPush(@"定时对账");
-                                });
-                                return;
-                            }
+                        NSDictionary *g = JBReadGlobalPrefsDomain();
+                        double gv = [g[@"__v"] respondsToSelector:@selector(doubleValue)]
+                                  ? [g[@"__v"] doubleValue] : -1;
+                        NSDictionary *own = JBReadJSONFileInDir(JBPrivateDir(), @"prefs.json");
+                        double ov = [own[@"__v"] respondsToSelector:@selector(doubleValue)]
+                                  ? [own[@"__v"] doubleValue] : -1;
+                        if (gv >= 0 && ov >= 0 && gv != ov) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                JBDoFullPush(@"定时对账");
+                            });
                         }
                     } @catch (id e) {}
                 });
@@ -713,7 +722,9 @@ static void JBHelperSyncStart(void) {
                 %init;
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
+                // ★ 0.3.52：1 秒 → 2 秒。剪贴板靠 changeCount 判断，2 秒足够；
+                //   前台 App 心跳本来就是 60 秒才写一次。
+                [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES
                                                   block:^(NSTimer *t) { JBForegroundTick(); }];
                 JBForegroundTick();
             });

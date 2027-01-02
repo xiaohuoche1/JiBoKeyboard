@@ -127,6 +127,7 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 - (void)petLongPressed:(UILongPressGestureRecognizer *)g;   // 长按小宠物换下一只
 - (void)petTapped;
 - (void)layoutChips;                    // 按钮间距/胶囊宽度改了就地重排
+- (void)removeStrayToolbars;            // 0.3.52：摘掉树上残留的旧工具条
 - (CGFloat)toolbarHeight;               // 单排 42 / 双排 74（设置里「工具条双排」）
 - (void)flashChip:(UIButton *)chip;      // 动作类胶囊点一下闪一下
 - (NSString *)toolbarSig;               // 哪些胶囊该显示 + 顺序 + 间距的签名
@@ -143,6 +144,8 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 - (void)layoutOverlay;             // 贴键盘顶边摆工具条
 - (void)detachOverlay;             // 收键盘 / 关总开关 / 换 App 时收掉
 - (void)moveToolbarToHost:(UIView *)host;   // 工具条在两个通道之间搬家
+@property (nonatomic, copy, nullable) NSString *lastPetLabelSig;   // 0.3.52：宠物文字签名
+@property (nonatomic, copy, nullable) NSString *lastTypoScanCtx;     // 0.3.52：上次扫错别字时的原文
 @property (nonatomic, copy, nullable) NSString *lastSkinSig;
 @property (nonatomic, assign) BOOL statsDirty;              // 统计只标脏，按秒合并落盘
 @property (nonatomic, copy, nullable) NSString *toolbarSigValue;
@@ -592,6 +595,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
         [container invalidateIntrinsicContentSize];
         [self layoutAccessory];
+        [self removeStrayToolbars];
         if (responderChanged)
             self.lastContext = [self proxy].documentContextBeforeInput ?: @"";
         [self startTimer];
@@ -800,6 +804,35 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 }
 
 #pragma mark - 工具条
+
+// ★ 0.3.52：工具条唯一性保护。
+//   真机有个别 App（AzTuT）里会出现「两条工具条叠在一起」：一条是 accessory 容器里
+//   上一轮留下的旧条，另一条是浮层里新挂的。同一个 view 理论上一时间只能有一个父视图，
+//   但换通道时容器的重建/复用在系统侧是异步的，旧条会有一小段时间还在树上。
+//   这里直接扫整棵窗口树，把「不是当前 self.toolbar 的季伯工具条」全部摘掉。
+static const NSInteger kJBToolbarTag = 0x4B4201;
+
+- (void)stripDuplicateBarsIn:(UIView *)v {
+    for (UIView *sub in [v.subviews copy]) {
+        if (sub.tag == kJBToolbarTag && sub != self.toolbar) {
+            [sub removeFromSuperview];
+            JBLog(@"摘掉重复工具条");
+            continue;
+        }
+        [self stripDuplicateBarsIn:sub];
+    }
+}
+
+- (void)removeStrayToolbars {
+    @try {
+        if (!self.toolbar) return;
+        self.toolbar.tag = kJBToolbarTag;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if (![s isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)s).windows) [self stripDuplicateBarsIn:w];
+        }
+    } @catch (id e) {}
+}
 
 - (void)buildToolbar {
     BOOL dark = [self keyboardIsDark];
@@ -1371,7 +1404,9 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 - (void)startTimer {
     [self.timer invalidate];
     __weak typeof(self) weakSelf = self;
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *t) {
+    // ★ 0.3.52：0.35 → 0.5 秒。这一拍里做的事（判断浮层、扫错别字、刷徽标）
+    //   0.5 秒完全够用，加密只会白烧 CPU；真机整体变卡有一大半来自这种高频轻活。
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
         [weakSelf tick];
     }];
 }
@@ -1481,7 +1516,15 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         // ★ 窗口严格等于工具条那一块，不多占一像素。
         //   窗口越大越容易和「面板浮层」重叠：面板底边就在工具条上方 10pt，
         //   窗口上沿只要往上多留几像素，面板下半截的点击就会先落到这一层上。
-        w.frame = CGRectMake(0, barY, scrW, h);
+        // ★ 0.3.52：位置和尺寸都没变就直接返回。以前每 0.5 秒无条件重设一遍 frame，
+        //   每次都触发整条工具条的布局（含 14 个胶囊），键盘一直弹着就一直重排。
+        CGRect target = CGRectMake(0, barY, scrW, h);
+        if (CGRectEqualToRect(w.frame, target) &&
+            CGRectEqualToRect(self.toolbar.frame, CGRectMake(0, 0, scrW, h))) {
+            if (self.openTab) [self layoutPanelOverlay];
+            return;
+        }
+        w.frame = target;
         w.rootViewController.view.frame = CGRectMake(0, 0, scrW, h);
         self.toolbar.frame = CGRectMake(0, 0, scrW, h);
         self.toolbar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -1507,6 +1550,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
         self.overlayActive = YES;
         self.visible = YES;
         w.hidden = NO;
+        [self removeStrayToolbars];
         // 层级每次重算：键盘窗口可能在这之后才挂进来
         if (w.windowScene) {
             CGFloat top = 0;
@@ -1575,8 +1619,8 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
                 [self applySkin];
             }
         }
-        // 徽标（读共享文件，限流 1 秒一次）
-        if ([NSDate date].timeIntervalSince1970 - self.lastBadgeAt > 1.0) {
+        // 徽标（读共享文件，限流 3 秒一次 —— 数字没人盯着看那么细）
+        if ([NSDate date].timeIntervalSince1970 - self.lastBadgeAt > 3.0) {
             self.lastBadgeAt = [NSDate date].timeIntervalSince1970;
             [self setBadge:@"code" count:JBBoolPref(@"featCode", YES) ? (NSInteger)[self validCodes].count : 0];
             [self setBadge:@"draft" count:JBBoolPref(@"featDraft", YES) ? (NSInteger)[self validDrafts].count : 0];
@@ -1584,13 +1628,17 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
                 ? [self unreadNotificationCount] : 0];
         }
         if (JBBoolPref(@"featTypo", YES) &&
-            [NSDate date].timeIntervalSince1970 - self.lastTypoAt > 0.7) {
+            [NSDate date].timeIntervalSince1970 - self.lastTypoAt > 1.5 &&
+            ![ctx isEqualToString:self.lastTypoScanCtx ?: @""]) {
             self.lastTypoAt = [NSDate date].timeIntervalSince1970;
+            self.lastTypoScanCtx = ctx;
             self.cachedTypos = [self scanTypos:ctx];
         }
         [self setBadge:@"typo" count:(NSInteger)self.cachedTypos.count];
+        // ★ 0.3.52：统计落盘 2s → 8s。每次落盘都要把各容器里的 stats.json 读一遍
+        //   再合并写回，打字时每 2 秒做一次这就是卡顿的主因之一。
         if (self.statsDirty &&
-            [NSDate date].timeIntervalSince1970 - self.lastStatsFlush > 2.0)
+            [NSDate date].timeIntervalSince1970 - self.lastStatsFlush > 8.0)
             [self saveStats];
         [self refreshPetLabel];
         [self updatePetMood];
@@ -1724,6 +1772,12 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
 
 - (void)refreshPetLabel {
     if (!self.petLabel) return;
+    // ★ 0.3.52：内容没变就不写 text。UILabel 每次赋相同字符串也会走一遍排版，
+    //   0.5 秒一拍地刷，键盘弹着的时候白白占主线程。
+    NSString *sig = [NSString stringWithFormat:@"%@|%@|%@", self.stats[@"level"],
+                     self.stats[@"today"], @(self.combo >= 20)];
+    if ([sig isEqualToString:self.lastPetLabelSig ?: @""] && self.petFace.image) return;
+    self.lastPetLabelSig = sig;
     NSDictionary *s = [self petStats];
     NSInteger combo = [s[@"combo"] integerValue];
     if (combo >= 20) {
@@ -2061,7 +2115,7 @@ static const void *kJBOriginalKey = &kJBOriginalKey;
     @try {
         if (!JBBoolPref(@"featDraft", YES) || [self isSecureField]) return;
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-        if (!force && now - self.lastDraftSaveAt < 2.0) return;
+        if (!force && now - self.lastDraftSaveAt < 6.0) return;   // 0.3.52：2s → 6s
         NSString *before = [self proxy].documentContextBeforeInput ?: @"";
         NSString *after = [self proxy].documentContextAfterInput ?: @"";
         NSString *full = [before stringByAppendingString:after];
