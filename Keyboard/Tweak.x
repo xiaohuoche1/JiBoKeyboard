@@ -145,6 +145,7 @@ static UIViewController *JBStashedAccessoryVC(UIResponder *responder) {
 - (void)detachOverlay;             // 收键盘 / 关总开关 / 换 App 时收掉
 - (void)moveToolbarToHost:(UIView *)host;   // 工具条在两个通道之间搬家
 @property (nonatomic, copy, nullable) NSString *lastPetLabelSig;   // 0.3.52：宠物文字签名
+@property (nonatomic, assign) NSUInteger lastPetLabelLen;           // 0.3.54：上次字数文本长度
 @property (nonatomic, copy, nullable) NSString *lastTypoScanCtx;     // 0.3.52：上次扫错别字时的原文
 @property (nonatomic, copy, nullable) NSString *lastSkinSig;
 @property (nonatomic, assign) BOOL statsDirty;              // 统计只标脏，按秒合并落盘
@@ -939,7 +940,11 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         //   以前只看 petFace，一旦头像不在（或重建中途）而字数标签还在，
         //   胶囊就从 6 起排、直接压在宠物字数/徽标上 —— 就是截图里的「叠起来」。
         BOOL hasFace = (self.petFace.superview != nil);
-        BOOL hasLabel = (self.petLabel.superview != nil && self.petLabel.text.length > 0);
+        // ★ 0.3.54：占位只看「宠物区在不在」，不看 label 有没有字。
+        //   buildToolbar 里是先 layoutChips、后 refreshPetLabel 填字，
+        //   0.3.53 拿 text.length 判断，第一次排的时候字还是空的 → 不给字区留位，
+        //   胶囊从 40 起排，等字填上来正好被胶囊压住（截图里那一小片残字）。
+        BOOL hasLabel = (self.petLabel.superview != nil);
         if (hasFace) {
             CGFloat faceY = 5;
             // ★ 0.3.38：这里必须用 bounds + center。宠物动作是给 petFace 改 transform，
@@ -1815,6 +1820,11 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
             self.petFace.highlighted = NO;
             self.petFace.image = JBPetImage(JBPetKind(), NO);
         }
+    }
+    // ★ 0.3.54：文字从空变成有（或反过来）时补排一次，字区/胶囊位置永远是一致的
+    if (self.petLabel.text.length != self.lastPetLabelLen) {
+        self.lastPetLabelLen = self.petLabel.text.length;
+        [self layoutChips];
     }
 }
 

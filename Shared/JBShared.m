@@ -939,13 +939,17 @@ CAGradientLayer *JBGradientLayer(CGRect frame, BOOL dark) {
 
 #pragma mark - 版本与更新内容
 
-NSString *JBVersionString(void) { return @"0.3.53"; }
+NSString *JBVersionString(void) { return @"0.3.54"; }
 
 NSArray<NSDictionary *> *JBChangelogAll(void) {
     static NSArray<NSDictionary *> *all = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+          @{@"ver": @"0.3.54", @"items": @[
+                @"修「宠物字数被快捷胶囊压住、只露一小片」：排布时拿「字数标签有没有字」判断要不要给宠物字区留位，可搭工具条时是先排胶囊、下一轮才填字，第一次排字是空的 → 没留位，等字填上来正好被胶囊盖住。现在只看宠物区在不在，跟有没有字无关",
+                @"字数标签文字长度变化（从空到有、或连击文案切换）时补排一次，宠物字区和胶囊的位置永远同步",
+          ]},
           @{@"ver": @"0.3.53", @"items": @[
                 @"修「不显示打字了」：0.3.52 给宠物字数加了个「内容没变就不重写」的判断，但判断用的是外部签名；工具条重建后新标签是空的、签名却没变，于是永久跳过不填字。现在直接跟标签当前内容比，重建后立刻补上",
                 @"修工具条「叠起来」（通知胶囊压住宠物字数/徽标那种）：宠物区占位改成只看「真的画出来了什么」——头像在就留头像位、字数标签有字才留字区位，以前只看头像，头像一旦不在，胶囊就从最左边起排、直接压在宠物区和徽标上",
