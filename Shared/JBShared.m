@@ -961,6 +961,7 @@ NSArray<NSDictionary *> *JBChangelogAll(void) {
         all = @[
           @{@"ver": @"0.3.57", @"items": @[
                 @"修「微信发红包 / 转账闪退」：崩溃报告抓到的是 objc_storeWeak → weak_register_no_lock → _objc_fatal（SIGABRT），调用链是宿主在拆输入框时又回头问 inputAccessoryView，我们把这个「正在 dealloc 的输入框」存进了 weak 的 currentResponder。现在输入框已经脱离窗口层级就直接原样返回，两层守卫都不再做 weak 赋值",
+                @"新增「工具条高度」：设置 → 按钮显示里可以拖 36~48pt（默认 42），拖动即时生效。系统给 inputAccessoryView 这条栏的高度有上限，超过 48 会被裁，所以先夹在这个区间",
                 @"修浮层模式挡住宿主自己的输入栏（闲鱼那种「输入框 + 发送」一条）：以前浮层无条件贴在键盘顶边、整条压在输入栏上。现在按第一响应者的窗口坐标找输入栏上沿，工具条改贴在它上面（只认紧贴键盘 130pt 内的输入栏，网页里跑到半屏的输入框不参与）",
           ]},
           @{@"ver": @"0.3.56", @"items": @[
