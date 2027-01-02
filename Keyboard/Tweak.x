@@ -847,10 +847,10 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
     [bar addSubview:scroll];
     self.barScroll = scroll;
 
-    CGFloat x = 8;
+    CGFloat x = 6;   // 0.3.53：与 layoutChips 用同一套偏移（6 / 34 / 70）
     // 小宠物：头像 + 等级/今日字数
     if (JBBoolPref(@"featPet", YES)) {
-        self.petFace = [[UIImageView alloc] initWithFrame:CGRectMake(x, 5, 32, 32)];
+        self.petFace = [[UIImageView alloc] initWithFrame:CGRectMake(x, 5, 30, 30)];
         self.petFace.image = JBPetImage(JBPetKind(), NO);
         self.petFace.contentMode = UIViewContentModeScaleAspectFit;
         self.petFace.userInteractionEnabled = YES;
@@ -859,7 +859,7 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         [self.petFace addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
             initWithTarget:self action:@selector(petLongPressed:)]];
         [scroll addSubview:self.petFace];
-        x += 38;
+        x += 34;
         self.petLabel = [[UILabel alloc] initWithFrame:CGRectMake(x, 4, 66, 34)];
         self.petLabel.numberOfLines = 2;
         self.petLabel.adjustsFontSizeToFitWidth = YES;   // 0.3.51：区收窄了，字自动缩一点
@@ -867,7 +867,7 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         self.petLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
         self.petLabel.textColor = dark ? [UIColor whiteColor] : [UIColor darkGrayColor];
         [scroll addSubview:self.petLabel];
-        x += 80;
+        x += 70;
     }
 
     for (NSDictionary *tab in JBOrderedTabs()) {
@@ -935,7 +935,12 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         scroll.frame = self.toolbar.bounds;
 
         CGFloat x = 6;
-        if (self.petFace) {
+        // ★ 0.3.53：占位只看「真的画出来的东西」。
+        //   以前只看 petFace，一旦头像不在（或重建中途）而字数标签还在，
+        //   胶囊就从 6 起排、直接压在宠物字数/徽标上 —— 就是截图里的「叠起来」。
+        BOOL hasFace = (self.petFace.superview != nil);
+        BOOL hasLabel = (self.petLabel.superview != nil && self.petLabel.text.length > 0);
+        if (hasFace) {
             CGFloat faceY = 5;
             // ★ 0.3.38：这里必须用 bounds + center。宠物动作是给 petFace 改 transform，
             // 一旦在动画运行中给带非单位矩阵的视图赋 frame，UIKit 会把 transform 顶掉，
@@ -943,6 +948,11 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
             self.petFace.bounds = CGRectMake(0, 0, 30, 30);
             self.petFace.center = CGPointMake(x + 15.0, faceY + 16.0);
             x += 34;
+            if (hasLabel) {
+                self.petLabel.frame = CGRectMake(x, 4, 66, 34);
+                x += 70;
+            }
+        } else if (hasLabel) {
             self.petLabel.frame = CGRectMake(x, 4, 66, 34);
             x += 70;
         }
@@ -966,6 +976,11 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         }
         scroll.contentSize = CGSizeMake(MAX(x, rowStartX) + 4, barH);
         (void)rowStartX;
+        // Zzz 跟着宠物头像走（同一坐标系），不用创建时的旧坐标
+        if (self.petZzz.superview == scroll && self.petFace.superview == scroll) {
+            CGRect pf = self.petFace.frame;
+            self.petZzz.frame = CGRectMake(CGRectGetMaxX(pf) - 8, 2, 26, 14);
+        }
 
         self.barRows = 1;
 
@@ -1049,7 +1064,10 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         self.petLabel = nil;
         self.chips = [NSMutableDictionary dictionary];
         self.badges = [NSMutableDictionary dictionary];
+        [self.petZzz removeFromSuperview];   // 0.3.53：重建时别留旧 Zzz
+        self.petSleeping = NO;
         [self buildToolbar];
+        if (self.barScroll) self.barScroll.contentOffset = CGPointZero;   // 0.3.53：复位
         if (sup) {
             // 双排时容器高度要跟着变，这里按新高度摆，再让系统重排输入视图
             CGFloat w = sup.bounds.size.width;
@@ -1772,24 +1790,25 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
 
 - (void)refreshPetLabel {
     if (!self.petLabel) return;
-    // ★ 0.3.52：内容没变就不写 text。UILabel 每次赋相同字符串也会走一遍排版，
-    //   0.5 秒一拍地刷，键盘弹着的时候白白占主线程。
-    NSString *sig = [NSString stringWithFormat:@"%@|%@|%@", self.stats[@"level"],
-                     self.stats[@"today"], @(self.combo >= 20)];
-    if ([sig isEqualToString:self.lastPetLabelSig ?: @""] && self.petFace.image) return;
-    self.lastPetLabelSig = sig;
     NSDictionary *s = [self petStats];
     NSInteger combo = [s[@"combo"] integerValue];
     if (combo >= 20) {
-        self.petLabel.text = [NSString stringWithFormat:@"Lv.%@ 连击x%ld\n今日 %@ 字",
-                              s[@"level"], (long)combo, s[@"today"]];
+        NSString *t = [NSString stringWithFormat:@"Lv.%@ 连击x%ld\n今日 %@ 字",
+                       s[@"level"], (long)combo, s[@"today"]];
+        // ★ 0.3.53：跟 label 现在的内容比，别用外部签名比。
+        //   0.3.52 用 stats 签名比，工具条重建后新 label 是空的、签名却没变，
+        //   于是永远不补文字 —— 真机表现就是「不显示打字了」。
+        if (![t isEqualToString:self.petLabel.text ?: @""])
+            self.petLabel.text = t;
         self.petLabel.textColor = JBAccentColor();
         if (!self.petFace.highlighted) {
             self.petFace.highlighted = YES;
             self.petFace.image = JBPetImage(JBPetKind(), YES);
         }
     } else {
-        self.petLabel.text = [NSString stringWithFormat:@"Lv.%@\n今日 %@ 字", s[@"level"], s[@"today"]];
+        NSString *t = [NSString stringWithFormat:@"Lv.%@\n今日 %@ 字", s[@"level"], s[@"today"]];
+        if (![t isEqualToString:self.petLabel.text ?: @""])
+            self.petLabel.text = t;
         BOOL dark = [self isDark];
         self.petLabel.textColor = dark ? [UIColor whiteColor] : [UIColor darkGrayColor];
         if (self.petFace.highlighted) {
@@ -1976,11 +1995,13 @@ static const NSInteger kJBToolbarTag = 0x4B4201;
         zzz.text = @"Zzz";
         zzz.font = [UIFont boldSystemFontOfSize:10];
         zzz.textColor = JBPrimaryColor();
-        CGPoint p = [self.petFace convertPoint:CGPointMake(self.petFace.bounds.size.width - 6, 2)
-                                        toView:self.petFace.superview ?: self.toolbar];
-        zzz.frame = CGRectMake(p.x, p.y, 26, 14);
-        [(self.petFace.superview ?: self.toolbar) addSubview:zzz];
+        // ★ 0.3.53：Zzz 和胶囊挂同一个父视图、同一套坐标。
+        //   以前挂 petFace.superview，工具条重建后两边父视图不同步，
+        //   Zzz 就漂在胶囊上面（截图里压在「通知」胶囊上的紫色 Zzz）。
+        UIView *host = self.petFace.superview ?: self.barScroll ?: self.toolbar;
+        [host addSubview:zzz];
         self.petZzz = zzz;
+        [self layoutChips];
     } else if (idle <= 6.0 && self.petSleeping) {
         self.petSleeping = NO;
         [self.petZzz removeFromSuperview];
@@ -2561,7 +2582,7 @@ static void JBPrefsPushedCallback(CFNotificationCenterRef center, void *observer
                 return;   // 守护进程/appex：不加载界面、不刷日志
             }
             if (!run) return;
-            JBLogForce(@"季伯键盘本体加载（系统键盘层 0.3.17）app=%@ sharedDir=%@ filter=显式 Bundles 名单",
+            JBLogForce(@"季伯键盘本体加载（系统键盘层 %@）app=%@ sharedDir=%@ filter=显式 Bundles 名单", JBVersionString(),
                        bid, JBSharedDir());
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 JBPrefsChangedCallback, (__bridge CFStringRef)JBPrefsChangedNotif,
